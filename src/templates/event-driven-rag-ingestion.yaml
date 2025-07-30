@@ -404,15 +404,24 @@ Resources:
       EBSOptions:
         EBSEnabled: true
         VolumeType: 'gp3'
-        VolumeSize: 30
+        VolumeSize: 10
       DomainEndpointOptions:
         EnforceHTTPS: true
+        TLSSecurityPolicy: 'Policy-Min-TLS-1-2-2019-07'
+
+      NodeToNodeEncryptionOptions:
+        Enabled: true
+
+      EncryptionAtRestOptions:
+        Enabled: true
+
       AdvancedSecurityOptions:
         Enabled: true
         InternalUserDatabaseEnabled: true
         MasterUserOptions:
           MasterUserName: 'admin'
           MasterUserPassword: 'TempPassword123!'
+
       AccessPolicies:
         Version: '2012-10-17'
         Statement:
