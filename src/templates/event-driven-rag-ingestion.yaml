@@ -17,6 +17,11 @@ Parameters:
     Default: 'sagemaker-jumpstart-llama-endpoint'
     Description: 'Name of the Llama endpoint for text generation'
 
+  EmbeddingEndpointName:
+    Type: String
+    Default: 'bge-embedding-endpoint'
+    Description: 'Name of the BGE embedding endpoint'
+
 Resources:
   # S3 Bucket for document storage
   DocumentBucket:
