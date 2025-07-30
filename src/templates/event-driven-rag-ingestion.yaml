@@ -608,16 +608,7 @@ Resources:
                           ]
                       }
                       
-                      # Add filter for .txt and .pdf files
-                      if 'Filter' in event['ResourceProperties']:
-                          notification_config['LambdaFunctionConfigurations'][0]['Filter'] = {
-                              'Key': {
-                                  'FilterRules': [
-                                      {'Name': 'suffix', 'Value': '.txt'},
-                                      {'Name': 'suffix', 'Value': '.pdf'}
-                                  ]
-                              }
-                          }
+                
                       
                       s3.put_bucket_notification_configuration(
                           Bucket=event['ResourceProperties']['BucketName'],
