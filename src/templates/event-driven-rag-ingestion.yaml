@@ -207,7 +207,7 @@ Resources:
       EncryptionAtRestOptions:
         Enabled: true
       AdvancedSecurityOptions:
-        Enabled: true
+        Enabled: false
         InternalUserDatabaseEnabled: true
         MasterUserOptions:
           MasterUserName: 'admin'
@@ -217,6 +217,11 @@ Resources:
         Statement:
           - Effect: Allow
             Principal: '*'
+            Action: 'es:*'
+            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt LambdaExecutionRole.Arn
             Action: 'es:*'
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
 
