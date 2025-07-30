@@ -162,7 +162,7 @@ Resources:
                   - s3:PutObject
                   - s3:GetObject
                   - s3:DeleteObject
-                Resource: !Sub '${LayerBucket}/*'
+                Resource:   !Sub '${LayerBucket.Arn}/*'
 
   # Custom resource to trigger layer creation
   CreateLayerResource:
