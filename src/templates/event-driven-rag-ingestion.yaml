@@ -396,7 +396,7 @@ Resources:
   OpenSearchDomain:
     Type: AWS::OpenSearchService::Domain
     Properties:
-      DomainName: !Sub '${ProjectName}-search'
+      DomainName: !Sub 'rag-domain-search'
       EngineVersion: 'OpenSearch_2.3'
       ClusterConfig:
         InstanceType: !Ref OpenSearchInstanceType
