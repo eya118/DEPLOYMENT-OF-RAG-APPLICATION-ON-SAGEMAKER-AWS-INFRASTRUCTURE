@@ -1,0 +1,155 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Test BGE Embedding Model'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'test-bge-embedding'
+    Description: 'Project name for resource naming'
+
+Resources:
+  # SageMaker Execution Role
+  SageMakerExecutionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sagemaker.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+      Policies:
+        - PolicyName: HuggingFaceAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: 'arn:aws:s3:::huggingface-*/*'
+
+  # SageMaker Model for BGE Embeddings
+  EmbeddingsModel:
+    Type: AWS::SageMaker::Model
+    Properties:
+      ModelName: !Sub '${ProjectName}-bge-model'
+      ExecutionRoleArn: !GetAtt SageMakerExecutionsRole.Arn
+      PrimaryContainer:
+        Image: '763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-pytorch-inference:1.13.1-transformers4.26.0-cpu-py39-ubuntu20.04'
+        Environment:
+          HF_MODEL_ID: 'BAAI/bge-large-en-v1.5'
+          HF_TASK: 'feature-extraction'
+
+  # SageMaker Endpoint Configuration
+  EmbeddingsEndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Properties:
+      EndpointConfigName: !Sub '${ProjectName}-bge-config'
+      ProductionVariants:
+        - ModelName: !GetAtt EmbeddingsModel.ModelName
+          VariantName: 'primary'
+          InitialInstanceCount: 1
+          InstanceType: 'ml.m5.large'
+          InitialVariantWeight: 1
+
+  # SageMaker Endpoint
+  EmbeddingsEndpoint:
+    Type: AWS::SageMaker::Endpoint
+    Properties:
+      EndpointName: !Sub '${ProjectName}-bge-endpoint'
+      EndpointConfigName: !GetAtt EmbeddingsEndpointConfig.EndpointConfigName
+
+  # Lambda Role for Testing
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: SageMakerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sagemaker:InvokeEndpoint
+                Resource: '*'
+
+  # Test Lambda Function
+  EmbeddingFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-test-function'
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaRole.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          EMBEDDING_ENDPOINT: !GetAtt EmbeddingsEndpoint.EndpointName
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          
+          def lambda_handler(event, context):
+              sagemaker_runtime = boto3.client('sagemaker-runtime')
+              endpoint_name = os.environ['EMBEDDING_ENDPOINT']
+              
+              # Test text
+              test_text = event.get('text', 'This is a test sentence for BGE embedding.')
+              
+              try:
+                  # Call SageMaker endpoint
+                  payload = {"inputs": test_text}
+                  response = sagemaker_runtime.invoke_endpoint(
+                      EndpointName=endpoint_name,
+                      ContentType='application/json',
+                      Body=json.dumps(payload)
+                  )
+                  
+                  result = json.loads(response['Body'].read().decode())
+                  embedding = result[0] if isinstance(result, list) else result
+                  
+                  return {
+                      'statusCode': 200,
+                      'body': json.dumps({
+                          'text': test_text,
+                          'embedding_length': len(embedding),
+                          'first_5_values': embedding[:5],
+                          'success': True
+                      })
+                  }
+                  
+              except Exception as e:
+                  return {
+                      'statusCode': 500,
+                      'body': json.dumps({
+                          'error': str(e),
+                          'success': False
+                      })
+                  }
+
+Outputs:
+  EmbeddingsEndpointName:
+    Description: 'BGE Embedding endpoint name'
+    Value: !GetAtt EmbeddingsEndpoint.EndpointName
+    
+  FunctionName:
+    Description: 'Test Lambda function name'
+    Value: !Ref EmbeddingFunction
+    
+  Command:
+    Description: 'AWS CLI command to test the embedding'
+    Value: !Sub 'aws lambda invoke --function-name ${EmbeddingFunction} --payload "{\"text\":\"Hello world\"}" response.json'
