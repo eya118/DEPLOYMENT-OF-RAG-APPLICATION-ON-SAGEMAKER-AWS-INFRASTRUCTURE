@@ -14,7 +14,7 @@ phases:
       - echo Deploying CloudFormation stack...
       - |
         aws cloudformation deploy \
-          --template-file ./templates/llm-endpoints.yaml \
+          --template-file src/templates/llm-endpoints.yaml \
           --stack-name sagemaker-llm-endpoint \
           --region us-west-2 \
           --capabilities CAPABILITY_IAM \
