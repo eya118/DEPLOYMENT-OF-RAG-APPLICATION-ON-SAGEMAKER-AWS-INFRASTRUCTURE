@@ -242,7 +242,7 @@ Resources:
                 Action:
                   - s3:GetObject
                   - s3:PutObject
-                Resource: !Sub '${DocumentBucket}/*'
+                Resource: !Sub  '${DocumentBucket.Arn}/*'
               - Effect: Allow
                 Action:
                   - s3:PutBucketNotification
@@ -1011,7 +1011,7 @@ Outputs:
     Description: 'OpenSearch domain endpoint'
     Value: !GetAtt OpenSearchDomain.DomainEndpoint
     Export:
-      Name: !Sub '${ProjectName}-OpenSearchEndpoint'
+      Name:  'exported-OpenSearchEndpoint'
 
   OpenSearchDashboardURL:
     Description: 'OpenSearch Dashboard URL'

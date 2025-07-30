@@ -1,0 +1,320 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Event-Driven Ingestion Pipeline for LLM RAG with SageMaker and OpenSearch'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'rag-ingestion-sm'
+    Description: 'Project name for resource naming'
+
+
+  EmbeddingEndpointName:
+    Type: String
+    Default: 'test-bge-embedding-bge-endpoint'
+    Description: 'Name of the BGE embedding endpoint'
+
+  LlamaEndpointName:
+    Type: String
+    Default: 'sagemaker-jumpstart-llama-endpoint'
+    Description: 'Name of the Llama endpoint for text generation'
+  DomainEndpointOS:
+    Type: String
+    Default: !ImportValue 'exported-OpenSearchEndpoint'
+    Description: 'opensearch domain '
+
+
+Resources:
+
+
+
+  # IAM Role for Lambda
+  RAGLambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:  '*'
+              - Effect: Allow
+                Action:
+                  - s3:PutBucketNotification
+                  - s3:GetBucketNotification
+                Resource: "*"    #changed it
+        - PolicyName: SageMakerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sagemaker:InvokeEndpoint
+                Resource: '*'
+        - PolicyName: OpenSearchAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - es:ESHttpPost
+                  - es:ESHttpPut
+                  - es:ESHttpGet
+                  - es:ESHttpHead
+                Resource: '*'
+
+
+
+
+###################part 2.invoke the LLM ##################################
+  # RAG Query Lambda Function (with PDF support in search)
+  RAGQueryFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-rag-query'
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt RAGLambdaExecutionRole.Arn
+      Timeout: 300
+      MemorySize: 1024
+      Environment:
+        Variables:
+          OPENSEARCH_ENDPOINT: !Ref DomainEndpointOS
+          EMBEDDING_ENDPOINT: !Ref EmbeddingEndpointName
+          LLAMA_ENDPOINT: !Ref LlamaEndpointName
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          import urllib3
+          from botocore.auth import SigV4Auth
+          from botocore.awsrequest import AWSRequest
+          
+          sagemaker_runtime = boto3.client('sagemaker-runtime')
+          session = boto3.Session()
+          credentials = session.get_credentials()
+          http = urllib3.PoolManager()
+          
+          def get_embedding(text):
+              try:
+                  endpoint_name = os.environ['EMBEDDING_ENDPOINT']
+                  payload = {"inputs": text}
+                  
+                  response = sagemaker_runtime.invoke_endpoint(
+                      EndpointName=endpoint_name,
+                      ContentType='application/json',
+                      Body=json.dumps(payload)
+                  )
+                  
+                  result = json.loads(response['Body'].read().decode())
+                  return result[0] if isinstance(result, list) else result
+              except Exception as e:
+                  print(f"Error getting embedding: {str(e)}")
+                  return None
+          
+          def make_signed_request(method, url, data=None, headers=None):
+              if headers is None:
+                  headers = {}
+              
+              request = AWSRequest(method=method, url=url, data=data, headers=headers)
+              SigV4Auth(credentials, 'es', os.environ.get('AWS_REGION', 'us-west-2')).add_auth(request)
+              
+              try:
+                  response = http.request(
+                      method.upper(),
+                      url,
+                      body=data,
+                      headers=dict(request.headers)
+                  )
+                  return response
+              except Exception as e:
+                  print(f"Error making signed request: {str(e)}")
+                  return None
+          
+          def similarity_search(query_embedding, top_k=3):
+              try:
+                  opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
+                  index_name = 'documents'
+                  
+                  search_query = {
+                      "size": top_k,
+                      "query": {
+                          "script_score": {
+                              "query": {"match_all": {}},
+                              "script": {
+                                  "source": "cosineSimilarity(params.query_vector, 'embedding') + 1.0",
+                                  "params": {"query_vector": query_embedding}
+                              }
+                          }
+                      }
+                  }
+                  
+                  url = f"https://{opensearch_endpoint}/{index_name}/_search"
+                  data = json.dumps(search_query)
+                  headers = {'Content-Type': 'application/json'}
+                  
+                  response = make_signed_request('POST', url, data, headers)
+                  
+                  if response and response.status == 200:
+                      results = json.loads(response.data.decode('utf-8'))
+                      return [hit['_source']['text'] for hit in results['hits']['hits']]
+                  else:
+                      print(f"Search error: {response.status if response else 'No response'}")
+                      return []
+                      
+              except Exception as e:
+                  print(f"Error in similarity search: {str(e)}")
+                  return []
+          
+          def generate_response(query, context_chunks):
+              try:
+                  endpoint_name = os.environ['LLAMA_ENDPOINT']
+                  
+                  context = "\n\n".join(context_chunks)
+                  prompt = f"""Context: {context}
+          
+          Question: {query}
+          
+          Answer based on the context provided:"""
+                  
+                  payload = {
+                      "inputs": prompt,
+                      "parameters": {
+                          "max_new_tokens": 512,
+                          "temperature": 0.7,
+                          "top_p": 0.9
+                      }
+                  }
+                  
+                  response = sagemaker_runtime.invoke_endpoint(
+                      EndpointName=endpoint_name,
+                      ContentType='application/json',
+                      Body=json.dumps(payload)
+                  )
+                  
+                  result = json.loads(response['Body'].read().decode())
+                  return result[0]['generated_text'] if isinstance(result, list) else result['generated_text']
+                  
+              except Exception as e:
+                  print(f"Error generating response: {str(e)}")
+                  return "Sorry, I couldn't generate a response."
+          
+          def lambda_handler(event, context):
+              try:
+                  query = event.get('query', '')
+                  if not query:
+                      return {'statusCode': 400, 'body': 'Query is required'}
+                  
+                  print(f"Processing query: {query}")
+                  
+                  query_embedding = get_embedding(query)
+                  if not query_embedding:
+                      return {'statusCode': 500, 'body': 'Failed to get query embedding'}
+                  
+                  context_chunks = similarity_search(query_embedding)
+                  if not context_chunks:
+                      return {'statusCode': 404, 'body': 'No relevant documents found'}
+                  
+                  print(f"Found {len(context_chunks)} relevant chunks")
+                  
+                  response = generate_response(query, context_chunks)
+                  
+                  return {
+                      'statusCode': 200,
+                      'body': json.dumps({
+                          'query': query,
+                          'response': response,
+                          'context_chunks': len(context_chunks)
+                      })
+                  }
+                  
+              except Exception as e:
+                  print(f"Error in RAG query: {str(e)}")
+                  return {'statusCode': 500, 'body': str(e)}
+
+
+
+
+
+
+
+
+  # 1. API Gateway Rest API
+  RAGQueryApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub '${ProjectName}-rag-api'
+
+  # 2. API Resource: /invoke
+  RAGQueryInvokeResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt RAGQueryApi.RootResourceId
+      PathPart: invoke
+      RestApiId: !Ref RAGQueryApi
+
+  # 3. API Method: POST /invoke
+  RAGQueryInvokeMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RAGQueryApi
+      ResourceId: !Ref RAGQueryInvokeResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        IntegrationHttpMethod: POST
+        Type: AWS_PROXY
+        Uri:
+          Fn::Sub:
+            - arn:aws:apigateway:${Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations
+            - Region: !Ref "AWS::Region"
+              LambdaArn: !GetAtt RAGQueryFunction.Arn
+
+  # 4. Lambda Permission to allow API Gateway invoke
+  RAGQueryLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RAGQueryFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RAGQueryApi}/*/POST/invoke
+
+  # 5. Deployment + Stage
+  RAGQueryApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: RAGQueryInvokeMethod
+    Properties:
+      RestApiId: !Ref RAGQueryApi
+      StageName: prod
+
+####################################outputs##############################################
+Outputs:
+#  DocumentBucketName:
+#    Description: 'S3 bucket for document uploads'
+#    Value: !Ref DocumentBucket
+
+#  OpenSearchDomainEndpoint:
+#    Description: 'OpenSearch domain endpoint'
+#    Value: !GetAtt OpenSearchDomain.DomainEndpoint
+
+  EmbeddingEndpointName:
+    Description: 'SageMaker embedding endpoint name'
+    Value: 'test-bge-embedding-bge-endpoint'
+  #no
+#  LayerBucketName:
+#    Description: 'S3 bucket for Lambda layer'
+#    Value: !Ref LayerBucket
