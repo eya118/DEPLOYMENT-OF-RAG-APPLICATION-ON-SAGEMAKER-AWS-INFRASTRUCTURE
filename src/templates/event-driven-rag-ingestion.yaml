@@ -190,7 +190,7 @@ Resources:
   OpenSearchDomain:
     Type: AWS::OpenSearchService::Domain
     Properties:
-      DomainName: !Sub '${ProjectName}-search'
+      DomainName: 'domain-search'
       EngineVersion: 'OpenSearch_2.3'
       ClusterConfig:
         InstanceType: !Ref OpenSearchInstanceType
@@ -218,7 +218,7 @@ Resources:
           - Effect: Allow
             Principal: '*'
             Action: 'es:*'
-            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/${ProjectName}-search/*'
+            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
 
   # IAM Role for Lambda
   LambdaExecutionRole:
