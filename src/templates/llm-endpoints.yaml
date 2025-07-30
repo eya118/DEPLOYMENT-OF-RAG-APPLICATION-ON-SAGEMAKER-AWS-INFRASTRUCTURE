@@ -1,4 +1,5 @@
 #this is the first one
+#endpointname : sagemaker-jumpstart-llama-endpoint
 AWSTemplateFormatVersion: '2010-09-09'
 Description: 'Test SageMaker Endpoints - Embedding and Llama'
 
@@ -74,7 +75,7 @@ Resources:
                       # Extract model name from ARN
                       model_name = "meta-llama-3-2-3b-instruct-154631"
                       
-                      endpoint_name = "jumpstart-llama-endpoint"
+                      endpoint_name = "sagemaker-jumpstart-llama-endpoint"
                       
                       print(f'Using existing model: {model_name}')
                       print(f'Creating endpoint config: {endpoint_config_name}')
