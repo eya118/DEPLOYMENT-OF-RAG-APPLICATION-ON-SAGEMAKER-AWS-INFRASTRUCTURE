@@ -47,7 +47,7 @@ Resources:
   EmbeddingsEndpointConfig:
     Type: AWS::SageMaker::EndpointConfig
     Properties:
-      EndpointConfigName: !Sub '${ProjectName}-embedding-config'
+      EndpointConfigName: !Sub '${ProjectName}-config'
       ProductionVariants:
         - ModelName: !GetAtt EmbeddingsModel.ModelName
           VariantName: 'primary'
@@ -59,7 +59,7 @@ Resources:
   EmbeddingsEndpoint:
     Type: AWS::SageMaker::Endpoint
     Properties:
-      EndpointName: !Sub '${ProjectName}-embedding-endpoint'
+      EndpointName: !Sub '${ProjectName}-endpoint'
       EndpointConfigName: !GetAtt EmbeddingsEndpointConfig.EndpointConfigName
 
   # Lambda Role for Testing

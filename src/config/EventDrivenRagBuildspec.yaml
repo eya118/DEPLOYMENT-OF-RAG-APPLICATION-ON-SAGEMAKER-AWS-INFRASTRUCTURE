@@ -1,0 +1,36 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - echo Logging in to Amazon ECR...
+      - echo Deploying Event-Driven RAG Ingestion Pipeline...
+      - pwd
+      - ls -la
+      - echo Checking template file...
+      - ls -la src/templates/event-driven-rag-ingestion.yaml
+
+  build:
+    commands:
+      - echo Build started on `date`
+      - echo "=== Deploying RAG Ingestion Pipeline Stack ==="
+      - |
+        aws cloudformation deploy \
+          --template-file src/templates/event-driven-rag-ingestion.yaml \
+          --stack-name rag-ingestion-sagemaker-stack \
+          --region us-west-2 \
+          --capabilities CAPABILITY_IAM \
+          --parameter-overrides \
+            ProjectName=sagemaker-rag-ingestion-project \
+            OpenSearchInstanceType=m6g.large.search
+
+artifacts:
+  files:
+    - '**/*'
+  name: rag-ingestion-pipeline-build
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: us-west-2
+    STACK_NAME: rag-ingestion-pipeline-sagemaker
+    PROJECT_NAME: rag-demo-sagemaker
