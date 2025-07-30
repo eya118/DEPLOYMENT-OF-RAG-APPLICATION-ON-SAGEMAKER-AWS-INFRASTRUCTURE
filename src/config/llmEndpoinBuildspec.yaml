@@ -1,0 +1,40 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - echo Logging in to Amazon ECR...
+      - echo Testing SageMaker Endpoints Creation...
+
+  build:
+    commands:
+      - echo Build started on `date`
+      - echo Deploying CloudFormation stack...
+      - |
+        aws cloudformation deploy \
+          --template-file ../templates/llmEndpoinBuildspec.yaml \
+          --stack-name sagemaker-llm-endpoint \
+          --region us-west-2 \
+          --capabilities CAPABILITY_IAM \
+          --parameter-overrides sagemaker-llm-endpoint
+
+  post_build:
+    commands:
+      - echo Build completed on `date`
+      - |
+        if [ $? -eq 0 ]; then
+          echo "Endpoints deployed successfully!"
+          echo "Getting endpoint names..."
+          aws cloudformation describe-stacks \
+            --stack-name sagemaker-llm-endpoint \
+            --region us-west-2 \
+            --query "Stacks[0].Outputs"
+        else
+          echo "Endpoint deployment failed!"
+          exit 1
+        fi
+
+artifacts:
+  files:
+    - '**/*'
+  name: sagemaker-endpoints-build

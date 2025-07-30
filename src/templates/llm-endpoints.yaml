@@ -1,0 +1,143 @@
+#this is the first one
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Test SageMaker Endpoints - Embedding and Llama'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'sagemaker-llm-endpoint'
+    Description: 'Project name for resource naming'
+
+Resources:
+  # SageMaker Execution Role
+  SageMakerExecutionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sagemaker.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+
+
+
+  # Lambda Role for JumpStart Deployment
+  JumpstartLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+      Policies:
+        - PolicyName: S3JumpStartAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: 'arn:aws:s3:::jumpstart-cache-prod-*/*'
+
+  # Lambda Function to Deploy JumpStart Model
+  JumpstartDeployFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt JumpstartLambdaRole.Arn
+      Timeout: 600
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          import time
+          
+          def lambda_handler(event, context):
+              sm_client = boto3.client('sagemaker')
+              
+              try:
+                  if event['RequestType'] == 'Create':
+                      # Use existing model ARN
+                      domain_id = 'd-tpwmzxadmjtv'
+                      
+                      # Extract model name from ARN
+                      model_name = "meta-llama-3-2-3b-instruct-154631"
+                      
+                      endpoint_name = "jumpstart-llama-endpoint"
+                      
+                      print(f'Using existing model: {model_name}')
+                      print(f'Creating endpoint config: {endpoint_config_name}')
+                      
+                      # Create endpoint config using existing model
+                      sm_client.create_endpoint_config(
+                          EndpointConfigName=endpoint_config_name,
+                          ProductionVariants=[
+                              {
+                                  'VariantName': 'primary',
+                                  'ModelName': model_name,
+                                  'InitialInstanceCount': 1,
+                                  'InstanceType': 'ml.g5.xlarge',
+                                  'InitialVariantWeight': 1
+                              }
+                          ]
+                      )
+                      
+                      print(f'Creating endpoint: {endpoint_name}')
+                      
+                      # Create endpoint
+                      sm_client.create_endpoint(
+                          EndpointName=endpoint_name,
+                          EndpointConfigName=endpoint_config_name
+                      )
+                      
+                      print(f'Endpoint creation initiated: {endpoint_name}')
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {
+                          'EndpointName': endpoint_name,
+                          'ModelName': model_name,
+                          'EndpointConfigName': endpoint_config_name,
+                          'DomainId': domain_id
+                      })
+                      
+                  elif event['RequestType'] == 'Delete':
+                      # Clean up resources
+                      endpoint_name = event.get('PhysicalResourceId', '')
+                      if endpoint_name:
+                          try:
+                              sm_client.delete_endpoint(EndpointName=endpoint_name)
+                              print(f'Endpoint deleted: {endpoint_name}')
+                          except:
+                              pass
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      
+                  else:
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+                      
+              except Exception as e:
+                  print(f'Error: {str(e)}')
+                  import traceback
+                  print(f'Traceback: {traceback.format_exc()}')
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {})
+
+  # Custom Resource for Complete JumpStart Deployment
+  LlamajumpStartDeployment:
+    Type: AWS::CloudFormation::CustomResource
+    Properties:
+      ServiceToken: !GetAtt JumpstartDeployFunction.Arn
+      ExecutionRoleArn: !GetAtt SageMakerExecutionsRole.Arn
+
+Outputs:
+
+  LlamaEndpointName:
+    Description: 'Llama endpoint name'
+    Value: !GetAtt LlamajumpStartDeployment.EndpointName
