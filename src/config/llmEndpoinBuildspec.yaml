@@ -28,7 +28,7 @@ phases:
           echo "Endpoints deployed successfully!"
           echo "Getting endpoint names..."
           aws cloudformation describe-stacks \
-            --stack-name sagemaker-llm-endpoint \
+            --stack-name sagemaker-llm-endpoints \
             --region us-west-2 \
             --query "Stacks[0].Outputs"
         else
