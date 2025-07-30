@@ -63,23 +63,24 @@ Resources:
           import boto3
           import cfnresponse
           import time
-          
+
           def lambda_handler(event, context):
               sm_client = boto3.client('sagemaker')
-              
+
               try:
                   if event['RequestType'] == 'Create':
                       # Use existing model ARN
                       domain_id = 'd-tpwmzxadmjtv'
-                      
+
                       # Extract model name from ARN
                       model_name = "meta-llama-3-2-3b-instruct-154631"
-                      
+
                       endpoint_name = "sagemaker-jumpstart-llama-endpoint"
-                      
+                      endpoint_config_name = f"{endpoint_name}-config"
+
                       print(f'Using existing model: {model_name}')
                       print(f'Creating endpoint config: {endpoint_config_name}')
-                      
+
                       # Create endpoint config using existing model
                       sm_client.create_endpoint_config(
                           EndpointConfigName=endpoint_config_name,
@@ -93,15 +94,15 @@ Resources:
                               }
                           ]
                       )
-                      
+
                       print(f'Creating endpoint: {endpoint_name}')
-                      
+
                       # Create endpoint
                       sm_client.create_endpoint(
                           EndpointName=endpoint_name,
                           EndpointConfigName=endpoint_config_name
                       )
-                      
+
                       print(f'Endpoint creation initiated: {endpoint_name}')
                       cfnresponse.send(event, context, cfnresponse.SUCCESS, {
                           'EndpointName': endpoint_name,
@@ -109,27 +110,35 @@ Resources:
                           'EndpointConfigName': endpoint_config_name,
                           'DomainId': domain_id
                       })
-                      
+
                   elif event['RequestType'] == 'Delete':
                       # Clean up resources
-                      endpoint_name = event.get('PhysicalResourceId', '')
-                      if endpoint_name:
-                          try:
-                              sm_client.delete_endpoint(EndpointName=endpoint_name)
-                              print(f'Endpoint deleted: {endpoint_name}')
-                          except:
-                              pass
+                      endpoint_name = event.get('PhysicalResourceId', 'sagemaker-jumpstart-llama-endpoint')
+                      endpoint_config_name = f"{endpoint_name}-config"
+
+                      try:
+                          # Delete endpoint first
+                          sm_client.delete_endpoint(EndpointName=endpoint_name)
+                          print(f'Endpoint deleted: {endpoint_name}')
+
+                          # Wait a bit and then delete endpoint config
+                          time.sleep(5)
+                          sm_client.delete_endpoint_config(EndpointConfigName=endpoint_config_name)
+                          print(f'Endpoint config deleted: {endpoint_config_name}')
+                      except Exception as cleanup_error:
+                          print(f'Cleanup error (non-fatal): {str(cleanup_error)}')
+                          pass
+
                       cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
-                      
+
                   else:
                       cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
-                      
+
               except Exception as e:
                   print(f'Error: {str(e)}')
                   import traceback
                   print(f'Traceback: {traceback.format_exc()}')
                   cfnresponse.send(event, context, cfnresponse.FAILED, {})
-
   # Custom Resource for Complete JumpStart Deployment
   LlamajumpStartDeployment:
     Type: AWS::CloudFormation::CustomResource
