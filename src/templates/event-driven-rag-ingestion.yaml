@@ -405,13 +405,21 @@ Resources:
         EBSEnabled: true
         VolumeType: 'gp3'
         VolumeSize: 30
+      DomainEndpointOptions:
+        EnforceHTTPS: true
+      AdvancedSecurityOptions:
+        Enabled: true
+        InternalUserDatabaseEnabled: true
+        MasterUserOptions:
+          MasterUserName: 'admin'
+          MasterUserPassword: 'TempPassword123!'
       AccessPolicies:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
             Principal: '*'
             Action: 'es:*'
-            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/${ProjectName}-search/*'
+            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/rag-domain-search/*'  #domainanme
 
   # IAM Role for Lambda
   LambdaExecutionRole:
