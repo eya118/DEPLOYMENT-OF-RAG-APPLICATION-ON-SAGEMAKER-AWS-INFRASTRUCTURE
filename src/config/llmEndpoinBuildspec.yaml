@@ -18,7 +18,7 @@ phases:
           --stack-name sagemaker-llm-endpoint \
           --region us-west-2 \
           --capabilities CAPABILITY_IAM \
-          --parameter-overrides sagemaker-llm-endpoint
+
 
 
 
