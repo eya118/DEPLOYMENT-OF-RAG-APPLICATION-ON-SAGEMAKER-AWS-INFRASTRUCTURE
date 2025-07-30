@@ -35,7 +35,7 @@ Resources:
   EmbeddingsModel:
     Type: AWS::SageMaker::Model
     Properties:
-      ModelName: !Sub '${ProjectName}-bge-model'
+      ModelName: !Sub '${ProjectName}-embedding-model'
       ExecutionRoleArn: !GetAtt SageMakerExecutionsRole.Arn
       PrimaryContainer:
         Image: '763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-pytorch-inference:1.13.1-transformers4.26.0-cpu-py39-ubuntu20.04'
@@ -47,7 +47,7 @@ Resources:
   EmbeddingsEndpointConfig:
     Type: AWS::SageMaker::EndpointConfig
     Properties:
-      EndpointConfigName: !Sub '${ProjectName}-bge-config'
+      EndpointConfigName: !Sub '${ProjectName}-embedding-config'
       ProductionVariants:
         - ModelName: !GetAtt EmbeddingsModel.ModelName
           VariantName: 'primary'
@@ -59,7 +59,7 @@ Resources:
   EmbeddingsEndpoint:
     Type: AWS::SageMaker::Endpoint
     Properties:
-      EndpointName: !Sub '${ProjectName}-bge-endpoint'
+      EndpointName: !Sub '${ProjectName}-embedding-endpoint'
       EndpointConfigName: !GetAtt EmbeddingsEndpointConfig.EndpointConfigName
 
   # Lambda Role for Testing
@@ -93,7 +93,7 @@ Resources:
       Runtime: python3.9
       Handler: index.lambda_handler
       Role: !GetAtt LambdaRole.Arn
-      Timeout: 60
+      Timeout: 300
       Environment:
         Variables:
           EMBEDDING_ENDPOINT: !GetAtt EmbeddingsEndpoint.EndpointName
