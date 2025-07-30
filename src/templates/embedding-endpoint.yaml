@@ -4,7 +4,7 @@ Description: 'Test BGE Embedding Model'
 Parameters:
   ProjectName:
     Type: String
-    Default: 'test-bge-embedding'
+    Default: 'bge-embedding'
     Description: 'Project name for resource naming'
 
 Resources:
