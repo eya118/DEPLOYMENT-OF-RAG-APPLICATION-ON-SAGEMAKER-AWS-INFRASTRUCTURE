@@ -216,8 +216,7 @@ Resources:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Principal:
-              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Principal: '*'
             Action: 'es:*'
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
 
@@ -300,21 +299,21 @@ Resources:
           from botocore.awsrequest import AWSRequest
           import PyPDF2
           import io
-          
+
           # Initialize AWS clients
           s3 = boto3.client('s3')
           sagemaker_runtime = boto3.client('sagemaker-runtime')
           session = boto3.Session()
           credentials = session.get_credentials()
           http = urllib3.PoolManager()
-          
-          
+
+
           def extract_text_from_s3(bucket, key):
               """Extracts plain text from .txt or .pdf files in S3"""
               try:
                   response = s3.get_object(Bucket=bucket, Key=key)
                   content = response['Body'].read()
-                  
+
                   if key.lower().endswith('.txt'):
                       return content.decode('utf-8')
                   elif key.lower().endswith('.pdf'):
@@ -324,25 +323,25 @@ Resources:
               except Exception as e:
                   print(f"Error extracting text: {str(e)}")
                   return None
-          
-          
+
+
           def extract_text_from_pdf(pdf_content):
               """Extracts text from PDF content using PyPDF2"""
               try:
                   pdf_file = io.BytesIO(pdf_content)
                   pdf_reader = PyPDF2.PdfReader(pdf_file)
-                  
+
                   text = ""
                   for page_num in range(len(pdf_reader.pages)):
                       page = pdf_reader.pages[page_num]
                       text += page.extract_text() + "\n"
-                  
+
                   return text.strip()
               except Exception as e:
                   print(f"Error extracting PDF text: {str(e)}")
                   return None
-          
-          
+
+
           def chunk_text(text, chunk_size=500, overlap=100):
               """Splits text into overlapping chunks"""
               chunks = []
@@ -355,64 +354,38 @@ Resources:
                   if start >= len(text):
                       break
               return chunks
-          
-          
+
+
           def get_embedding(text):
               """Gets embedding vector from SageMaker endpoint"""
               try:
                   endpoint_name = os.environ['EMBEDDING_ENDPOINT']
                   payload = {"inputs": text}
-          
+
                   response = sagemaker_runtime.invoke_endpoint(
                       EndpointName=endpoint_name,
                       ContentType='application/json',
                       Body=json.dumps(payload)
                   )
-          
+
                   result = json.loads(response['Body'].read().decode())
-                  
-                  # Handle different response formats
-                  def extract_embedding(data):
-                      if isinstance(data, list):
-                          if len(data) > 0:
-                              if isinstance(data[0], list):
-                                  return data[0]  # First embedding in batch
-                              elif isinstance(data[0], (int, float)):
-                                  return data  # Direct embedding vector
-                      elif isinstance(data, dict):
-                          # Check common keys
-                          for key in ['embeddings', 'vectors', 'outputs', 'data']:
-                              if key in data:
-                                  return extract_embedding(data[key])
-                      return data
-                  
-                  embedding = extract_embedding(result)
-                  
-                  # Validate embedding
-                  if not isinstance(embedding, list) or len(embedding) == 0:
-                      print(f"Invalid embedding format: {type(embedding)}")
-                      return None
-                  
-                  return embedding
-                  
+                  return result[0] if isinstance(result, list) else result
               except Exception as e:
                   print(f"Error getting embedding: {str(e)}")
-                  import traceback
-                  print(f"Traceback: {traceback.format_exc()}")
                   return None
-          
-          
+
+
           def make_signed_request(method, url, data=None, headers=None):
               """Makes a signed request to OpenSearch using urllib3"""
               if headers is None:
                   headers = {}
-          
+
               # Create AWS request for signing
               request = AWSRequest(method=method, url=url, data=data, headers=headers)
-          
+
               # Sign the request
               SigV4Auth(credentials, 'es', os.environ.get('AWS_REGION', 'us-west-2')).add_auth(request)
-          
+
               # Make the request using urllib3
               try:
                   response = http.request(
@@ -425,14 +398,14 @@ Resources:
               except Exception as e:
                   print(f"Error making signed request: {str(e)}")
                   return None
-          
-          
+
+
           def index_to_opensearch(chunk, embedding, doc_id, chunk_id):
               """Indexes a chunk and its embedding into OpenSearch with proper authentication"""
               try:
                   opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
                   index_name = 'documents'
-          
+
                   doc = {
                       'text': chunk,
                       'embedding': embedding,
@@ -440,16 +413,14 @@ Resources:
                       'chunk_id': chunk_id,
                       'timestamp': datetime.utcnow().isoformat()
                   }
-          
-                  # Use unique document ID
-                  unique_doc_id = f"{doc_id}_{chunk_id}"
-                  url = f"https://{opensearch_endpoint}/{index_name}/_doc/{unique_doc_id}"
+
+                  url = f"https://{opensearch_endpoint}/{index_name}/_doc/{doc_id}_{chunk_id}"
                   data = json.dumps(doc)
                   headers = {'Content-Type': 'application/json'}
-          
+
                   # Make the authenticated request
                   response = make_signed_request('PUT', url, data, headers)
-          
+
                   if response and response.status in [200, 201]:
                       print(f"Successfully indexed chunk {chunk_id}")
                       return True
@@ -459,24 +430,24 @@ Resources:
                       print(f"Error indexing chunk {chunk_id}: HTTP {status}")
                       print(f"Response: {response_data}")
                       return False
-          
+
               except Exception as e:
                   print(f"Error indexing to OpenSearch: {str(e)}")
                   return False
-          
-          
+
+
           def create_index_if_not_exists():
               """Creates the documents index with proper mapping if it doesn't exist"""
               try:
                   opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
                   index_name = 'documents'
-          
+
                   # Check if index exists
                   url = f"https://{opensearch_endpoint}/{index_name}"
                   headers = {'Content-Type': 'application/json'}
-          
+
                   response = make_signed_request('HEAD', url, headers=headers)
-          
+
                   if response and response.status == 404:
                       # Index doesn't exist, create it
                       mapping = {
@@ -493,59 +464,55 @@ Resources:
                               }
                           }
                       }
-          
+
                       data = json.dumps(mapping)
                       create_response = make_signed_request('PUT', url, data, headers)
-          
+
                       if create_response and create_response.status in [200, 201]:
                           print(f"Successfully created index: {index_name}")
                       else:
                           print(f"Error creating index")
-          
+
                   elif response and response.status == 200:
                       print(f"Index {index_name} already exists")
-          
+
               except Exception as e:
                   print(f"Error checking/creating index: {str(e)}")
-          
-          
+
+
           def lambda_handler(event, context):
               """Main Lambda entrypoint"""
               try:
                   # Create index if it doesn't exist
                   create_index_if_not_exists()
-          
+
                   for record in event['Records']:
                       bucket = record['s3']['bucket']['name']
                       key = unquote_plus(record['s3']['object']['key'])
-          
+
                       print(f"Processing file: {bucket}/{key}")
                       text = extract_text_from_s3(bucket, key)
                       if not text:
                           continue
-          
+
                       chunks = chunk_text(text)
                       print(f"Created {len(chunks)} chunks")
-          
+
                       doc_id = hashlib.md5(f"{bucket}/{key}".encode()).hexdigest()
-          
+
                       for i, chunk in enumerate(chunks):
                           embedding = get_embedding(chunk)
                           if embedding:
                               success = index_to_opensearch(chunk, embedding, doc_id, i)
                               if not success:
                                   print(f"Failed to index chunk {i}")
-                          else:
-                              print(f"Failed to get embedding for chunk {i}")
-          
+
                       print(f"Successfully processed {len(chunks)} chunks")
-          
+
                   return {'statusCode': 200, 'body': 'Success'}
-          
+
               except Exception as e:
                   print(f"Error processing document: {str(e)}")
-                  import traceback
-                  print(f"Traceback: {traceback.format_exc()}")
                   return {'statusCode': 500, 'body': str(e)}
 
   # Lambda permission for S3 to invoke
@@ -638,360 +605,6 @@ Resources:
       LambdaArn: !GetAtt DocumentProcessorFunction.Arn
       Filter: true
 
-  # RAG Query Lambda Function
-  RAGQueryFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      FunctionName: !Sub '${ProjectName}-rag-query'
-      Runtime: python3.9
-      Handler: index.lambda_handler
-      Role: !GetAtt LambdaExecutionRole.Arn
-      Timeout: 300
-      MemorySize: 1024
-      Environment:
-        Variables:
-          OPENSEARCH_ENDPOINT: !GetAtt OpenSearchDomain.DomainEndpoint
-          EMBEDDING_ENDPOINT: !Ref EmbeddingEndpointName
-          LLAMA_ENDPOINT: !Ref LlamaEndpointName
-      Code:
-        ZipFile: |
-          import json
-          import boto3
-          import os
-          import urllib3
-          from botocore.auth import SigV4Auth
-          from botocore.awsrequest import AWSRequest
-          
-          sagemaker_runtime = boto3.client('sagemaker-runtime')
-          session = boto3.Session()
-          credentials = session.get_credentials()
-          http = urllib3.PoolManager()
-          
-          def get_embedding(text):
-              try:
-                  endpoint_name = os.environ['EMBEDDING_ENDPOINT']
-                  payload = {"inputs": text}
-                  
-                  response = sagemaker_runtime.invoke_endpoint(
-                      EndpointName=endpoint_name,
-                      ContentType='application/json',
-                      Body=json.dumps(payload)
-                  )
-                  
-                  result = json.loads(response['Body'].read().decode())
-                  
-                  # Handle different response formats - same logic as document processor
-                  def extract_embedding(data):
-                      if isinstance(data, list):
-                          if len(data) > 0:
-                              if isinstance(data[0], list):
-                                  return data[0]
-                              elif isinstance(data[0], (int, float)):
-                                  return data
-                      elif isinstance(data, dict):
-                          for key in ['embeddings', 'vectors', 'outputs', 'data']:
-                              if key in data:
-                                  return extract_embedding(data[key])
-                      return data
-                  
-                  return extract_embedding(result)
-                  
-              except Exception as e:
-                  print(f"Error getting embedding: {str(e)}")
-                  return None
-          
-          def make_signed_request(method, url, data=None, headers=None):
-              if headers is None:
-                  headers = {}
-              
-              request = AWSRequest(method=method, url=url, data=data, headers=headers)
-              SigV4Auth(credentials, 'es', os.environ.get('AWS_REGION', 'us-west-2')).add_auth(request)
-              
-              try:
-                  response = http.request(
-                      method.upper(),
-                      url,
-                      body=data,
-                      headers=dict(request.headers)
-                  )
-                  return response
-              except Exception as e:
-                  print(f"Error making signed request: {str(e)}")
-                  return None
-          
-          def similarity_search(query_embedding, top_k=3):
-              try:
-                  opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
-                  index_name = 'documents'
-                  
-                  search_query = {
-                      "size": top_k,
-                      "query": {
-                          "script_score": {
-                              "query": {"match_all": {}},
-                              "script": {
-                                  "source": "cosineSimilarity(params.query_vector, 'embedding') + 1.0",
-                                  "params": {"query_vector": query_embedding}
-                              }
-                          }
-                      }
-                  }
-                  
-                  url = f"https://{opensearch_endpoint}/{index_name}/_search"
-                  data = json.dumps(search_query)
-                  headers = {'Content-Type': 'application/json'}
-                  
-                  response = make_signed_request('POST', url, data, headers)
-                  
-                  if response and response.status == 200:
-                      results = json.loads(response.data.decode('utf-8'))
-                      return [hit['_source']['text'] for hit in results['hits']['hits']]
-                  else:
-                      print(f"Search error: {response.status if response else 'No response'}")
-                      if response:
-                          print(f"Response: {response.data.decode('utf-8')}")
-                      return []
-                      
-              except Exception as e:
-                  print(f"Error in similarity search: {str(e)}")
-                  return []
-          
-          def generate_response(query, context_chunks):
-              try:
-                  endpoint_name = os.environ['LLAMA_ENDPOINT']
-                  
-                  context = "\n\n".join(context_chunks)
-                  prompt = f"""Context: {context}
-          
-          Question: {query}
-          
-          Answer based on the context provided:"""
-                  
-                  payload = {
-                      "inputs": prompt,
-                      "parameters": {
-                          "max_new_tokens": 512,
-                          "temperature": 0.7,
-                          "top_p": 0.9
-                      }
-                  }
-                  
-                  response = sagemaker_runtime.invoke_endpoint(
-                      EndpointName=endpoint_name,
-                      ContentType='application/json',
-                      Body=json.dumps(payload)
-                  )
-                  
-                  result = json.loads(response['Body'].read().decode())
-                  
-                  # Handle different LLM response formats
-                  if isinstance(result, list) and len(result) > 0:
-                      if 'generated_text' in result[0]:
-                          return result[0]['generated_text']
-                      else:
-                          return str(result[0])
-                  elif isinstance(result, dict):
-                      if 'generated_text' in result:
-                          return result['generated_text']
-                      elif 'outputs' in result:
-                          return result['outputs']
-                  
-                  return str(result)
-                  
-              except Exception as e:
-                  print(f"Error generating response: {str(e)}")
-                  return f"Sorry, I couldn't generate a response. Error: {str(e)}"
-          
-          def lambda_handler(event, context):
-              try:
-                  # Handle both direct invocation and API Gateway
-                  if 'body' in event:
-                      # API Gateway event
-                      body = json.loads(event['body']) if isinstance(event['body'], str) else event['body']
-                      query = body.get('query', '')
-                  else:
-                      # Direct invocation
-                      query = event.get('query', '')
-                  
-                  if not query:
-                      return {
-                          'statusCode': 400,
-                          'headers': {
-                              'Content-Type': 'application/json',
-                              'Access-Control-Allow-Origin': '*'
-                          },
-                          'body': json.dumps({'error': 'Query is required'})
-                      }
-                  
-                  print(f"Processing query: {query}")
-                  
-                  query_embedding = get_embedding(query)
-                  if not query_embedding:
-                      return {
-                          'statusCode': 500,
-                          'headers': {
-                              'Content-Type': 'application/json',
-                              'Access-Control-Allow-Origin': '*'
-                          },
-                          'body': json.dumps({'error': 'Failed to get query embedding'})
-                      }
-                  
-                  context_chunks = similarity_search(query_embedding)
-                  if not context_chunks:
-                      return {
-                          'statusCode': 404,
-                          'headers': {
-                              'Content-Type': 'application/json',
-                              'Access-Control-Allow-Origin': '*'
-                          },
-                          'body': json.dumps({'error': 'No relevant documents found'})
-                      }
-                  
-                  print(f"Found {len(context_chunks)} relevant chunks")
-                  
-                  response = generate_response(query, context_chunks)
-                  
-                  return {
-                      'statusCode': 200,
-                      'headers': {
-                          'Content-Type': 'application/json',
-                          'Access-Control-Allow-Origin': '*'
-                      },
-                      'body': json.dumps({
-                          'query': query,
-                          'response': response,
-                          'context_chunks': len(context_chunks)
-                      })
-                  }
-                  
-              except Exception as e:
-                  print(f"Error in RAG query: {str(e)}")
-                  import traceback
-                  print(f"Traceback: {traceback.format_exc()}")
-                  return {
-                      'statusCode': 500,
-                      'headers': {
-                          'Content-Type': 'application/json',
-                          'Access-Control-Allow-Origin': '*'
-                      },
-                      'body': json.dumps({'error': str(e)})
-                  }
-
-  # API Gateway Rest API
-  RAGQueryApi:
-    Type: AWS::ApiGateway::RestApi
-    Properties:
-      Name: !Sub '${ProjectName}-rag-api'
-      Description: 'RAG Query API'
-      EndpointConfiguration:
-        Types:
-          - REGIONAL
-
-  # CORS OPTIONS method for the root resource
-  RAGQueryOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref RAGQueryApi
-      ResourceId: !GetAtt RAGQueryApi.RootResourceId
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
-              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-      MethodResponses:
-        - StatusCode: 200
-          ResponseModels:
-            application/json: 'Empty'
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: false
-            method.response.header.Access-Control-Allow-Methods: false
-            method.response.header.Access-Control-Allow-Origin: false
-
-  # API Resource: /query
-  RAGQueryResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      ParentId: !GetAtt RAGQueryApi.RootResourceId
-      PathPart: query
-      RestApiId: !Ref RAGQueryApi
-
-  # CORS OPTIONS method for /query
-  RAGQueryResourceOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref RAGQueryApi
-      ResourceId: !Ref RAGQueryResource
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
-              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-      MethodResponses:
-        - StatusCode: 200
-          ResponseModels:
-            application/json: 'Empty'
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: false
-            method.response.header.Access-Control-Allow-Methods: false
-            method.response.header.Access-Control-Allow-Origin: false
-
-  # API Method: POST /query
-  RAGQueryMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref RAGQueryApi
-      ResourceId: !Ref RAGQueryResource
-      HttpMethod: POST
-      AuthorizationType: NONE
-      Integration:
-        IntegrationHttpMethod: POST
-        Type: AWS_PROXY
-        Uri:
-          Fn::Sub:
-            - arn:aws:apigateway:${Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations
-            - Region: !Ref "AWS::Region"
-              LambdaArn: !GetAtt RAGQueryFunction.Arn
-
-  # Lambda Permission to allow API Gateway invoke
-  RAGQueryLambdaPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref RAGQueryFunction
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn:
-        Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RAGQueryApi}/*/POST/query
-
-  # Deployment + Stage
-  RAGQueryApiDeployment:
-    Type: AWS::ApiGateway::Deployment
-    DependsOn:
-      - RAGQueryMethod
-      - RAGQueryOptionsMethod
-      - RAGQueryResourceOptionsMethod
-    Properties:
-      RestApiId: !Ref RAGQueryApi
-      StageName: prod
 
 Outputs:
   DocumentBucketName:
@@ -1010,11 +623,7 @@ Outputs:
     Description: 'OpenSearch Dashboard URL'
     Value: !Sub 'https://${OpenSearchDomain.DomainEndpoint}/_dashboards/'
 
-  APIGatewayURL:
-    Description: 'API Gateway endpoint URL for RAG queries'
-    Value: !Sub 'https://${RAGQueryApi}.execute-api.${AWS::Region}.amazonaws.com/prod/query'
-    Export:
-      Name: !Sub '${ProjectName}-ApiEndpoint'
+
 
   EmbeddingEndpointName:
     Description: 'SageMaker embedding endpoint name (update this to your actual endpoint)'
@@ -1028,11 +637,3 @@ Outputs:
     Description: 'S3 bucket for Lambda layer'
     Value: !Ref LayerBucket
 
-  QuickStartInstructions:
-    Description: 'Quick start instructions'
-    Value: |
-      1. Update the EmbeddingEndpointName and LlamaEndpointName parameters with your actual SageMaker endpoint names
-      2. Upload .txt or .pdf files to the DocumentBucket
-      3. Query your documents using the API Gateway URL with POST requests containing {"query": "your question"}
-      4. Access OpenSearch Dashboard using the provided URL (admin/TempPassword123!)
-                          '
