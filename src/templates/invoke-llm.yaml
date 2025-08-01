@@ -7,7 +7,6 @@ Parameters:
     Default: 'rag-ingestion-sm'
     Description: 'Project name for resource naming'
 
-
   EmbeddingEndpointName:
     Type: String
     Default: 'test-bge-embedding-bge-endpoint'
@@ -17,16 +16,13 @@ Parameters:
     Type: String
     Default: 'sagemaker-jumpstart-llama-endpoint'
     Description: 'Name of the Llama endpoint for text generation'
+
   DomainEndpointOS:
     Type: String
-    Default: !ImportValue 'exported-OpenSearchEndpoint'
-    Description: 'opensearch domain '
-
+    Default: 'your-opensearch-domain-endpoint.us-west-2.es.amazonaws.com'
+    Description: 'OpenSearch domain endpoint (override this value or use import in Resources section)'
 
 Resources:
-
-
-
   # IAM Role for Lambda
   RAGLambdaExecutionRole:
     Type: AWS::IAM::Role
@@ -49,12 +45,12 @@ Resources:
                 Action:
                   - s3:GetObject
                   - s3:PutObject
-                Resource:  '*'
+                Resource: '*'
               - Effect: Allow
                 Action:
                   - s3:PutBucketNotification
                   - s3:GetBucketNotification
-                Resource: "*"    #changed it
+                Resource: "*"
         - PolicyName: SageMakerAccess
           PolicyDocument:
             Version: '2012-10-17'
@@ -75,10 +71,6 @@ Resources:
                   - es:ESHttpHead
                 Resource: '*'
 
-
-
-
-###################part 2.invoke the LLM ##################################
   # RAG Query Lambda Function (with PDF support in search)
   RAGQueryFunction:
     Type: AWS::Lambda::Function
@@ -91,13 +83,12 @@ Resources:
       MemorySize: 1024
       Environment:
         Variables:
-          OPENSEARCH_ENDPOINT: !Ref DomainEndpointOS
+          OPENSEARCH_ENDPOINT: !ImportValue 'exported-OpenSearchEndpoint'
           EMBEDDING_ENDPOINT: !Ref EmbeddingEndpointName
           LLAMA_ENDPOINT: !Ref LlamaEndpointName
       Code:
         ZipFile: |
           import json
-
           import boto3
           import os
           import urllib3
@@ -473,12 +464,6 @@ Resources:
                       })
                   }
 
-
-
-
-
-
-
   # 1. API Gateway Rest API
   RAGQueryApi:
     Type: AWS::ApiGateway::RestApi
@@ -528,20 +513,11 @@ Resources:
       RestApiId: !Ref RAGQueryApi
       StageName: prod
 
-####################################outputs##############################################
 Outputs:
-#  DocumentBucketName:
-#    Description: 'S3 bucket for document uploads'
-#    Value: !Ref DocumentBucket
-
-#  OpenSearchDomainEndpoint:
-#    Description: 'OpenSearch domain endpoint'
-#    Value: !GetAtt OpenSearchDomain.DomainEndpoint
-
   EmbeddingEndpointName:
     Description: 'SageMaker embedding endpoint name'
     Value: 'test-bge-embedding-bge-endpoint'
-  #no
-#  LayerBucketName:
-#    Description: 'S3 bucket for Lambda layer'
-#    Value: !Ref LayerBucket
+
+  ApiEndpoint:
+    Description: 'API Gateway endpoint URL'
+    Value: !Sub 'https://${RAGQueryApi}.execute-api.${AWS::Region}.amazonaws.com/prod/invoke'
