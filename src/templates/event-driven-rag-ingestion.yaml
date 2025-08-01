@@ -219,7 +219,7 @@ Resources:
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
           - Effect: Allow
             Principal:
-              AWS: !Sub '*'
+              AWS: '*'
             Action: 'es:*'
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
   # IAM Role for Lambda
