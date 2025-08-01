@@ -23,7 +23,6 @@ phases:
           --parameter-overrides \
             ProjectName=sagemaker-rag-ingestion-project \
             OpenSearchInstanceType=m6g.large.search
-            OpenSearchInstanceType=m6g.large.search
 
 artifacts:
   files:
