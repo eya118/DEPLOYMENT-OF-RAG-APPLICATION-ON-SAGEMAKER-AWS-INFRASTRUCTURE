@@ -1,0 +1,31 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - echo Logging in to Amazon ECR...
+      - echo Testing SageMaker Endpoints Creation...
+      - pwd
+      - ls -la
+      - echo Checking template files...
+      - ls -la src/templates/
+
+  build:
+    commands:
+      - echo Build started on `date`
+      - echo " Deploying LLM Endpoints Stack "
+      - aws cloudformation deploy --template-file src/templates/llm-endpoints.yaml --stack-name sagemaker-llm-endpoint-stack --region us-west-2 --capabilities CAPABILITY_IAM
+      - echo "LLM Endpoints stack deployment completed"
+      - echo ""
+      - echo " Deploying BGE Embedding Stack "
+      - aws cloudformation deploy --template-file src/templates/embedding-endpoint.yaml --stack-name sagemaker-embedding-endpoint-stack --region us-west-2 --capabilities CAPABILITY_IAM
+      - echo "BGE Embedding stack deployment completed"
+
+artifacts:
+  files:
+    - '**/*'
+  name: sagemaker-endpoints-build
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: us-west-2
