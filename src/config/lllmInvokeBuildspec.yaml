@@ -1,17 +1,24 @@
 version: 0.2
 
+env:
+  variables:
+    STACK_NAME: rag-query-stack
+    TEMPLATE_FILE: src/templates/invoke-llm.yaml
+    REGION: us-west-2
+    PROJECT_NAME: InvokeRAGProject
+
 phases:
   pre_build:
     commands:
       - echo Setting environment variables...
-      - STACK_NAME=rag-query-stack
-      - TEMPLATE_FILE=src/templates/invoke-llm.yaml
-      - REGION=us-west-2
-      - PROJECT_NAME=InvokeRAGProject
+      - echo Stack Name is $STACK_NAME
+      - echo Template File is $TEMPLATE_FILE
+      - echo Region is $REGION
+      - echo Project Name is $PROJECT_NAME
 
   build:
     commands:
-      - echo Deploying CloudFormation stack: $STACK_NAME
+      - echo Deploying CloudFormation stack $STACK_NAME
       - |
         aws cloudformation deploy \
           --stack-name $STACK_NAME \
@@ -19,7 +26,7 @@ phases:
           --region $REGION \
           --capabilities CAPABILITY_IAM \
           --parameter-overrides \
-              ProjectName=$PROJECT_NAME
+            ProjectName=$PROJECT_NAME
 
   post_build:
     commands:
