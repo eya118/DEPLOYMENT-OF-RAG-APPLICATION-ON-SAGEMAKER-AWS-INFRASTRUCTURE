@@ -207,7 +207,7 @@ Resources:
       EncryptionAtRestOptions:
         Enabled: true
       AdvancedSecurityOptions:
-        Enabled: false
+        Enabled: true
         InternalUserDatabaseEnabled: true
         MasterUserOptions:
           MasterUserName: 'admin'
@@ -216,7 +216,8 @@ Resources:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Principal: '*'
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
             Action: 'es:*'
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
 
