@@ -83,7 +83,7 @@ Resources:
       MemorySize: 1024
       Environment:
         Variables:
-          OPENSEARCH_ENDPOINT: !ImportValue 'exported-OpenSearchEndpoint'
+          OPENSEARCH_ENDPOINT: !ImportValue  exported-OpenSearchEndpoint
           EMBEDDING_ENDPOINT: !Ref EmbeddingEndpointName
           LLAMA_ENDPOINT: !Ref LlamaEndpointName
       Code:
