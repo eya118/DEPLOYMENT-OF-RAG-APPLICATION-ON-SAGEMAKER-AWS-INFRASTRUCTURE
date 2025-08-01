@@ -206,20 +206,22 @@ Resources:
         Enabled: true
       EncryptionAtRestOptions:
         Enabled: true
+      # REMOVED fine-grained access control
       AdvancedSecurityOptions:
-        Enabled: true
-        InternalUserDatabaseEnabled: true
-        MasterUserOptions:
-          MasterUserName: 'admin'
-          MasterUserPassword: 'TempPassword123!'
+        Enabled: false
       AccessPolicies:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Principal: '*'
+            Principal:
+              AWS: !GetAtt LambdaExecutionRole.Arn
             Action: 'es:*'
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
-
+          - Effect: Allow
+            Principal:
+              AWS: !Sub '*'
+            Action: 'es:*'
+            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
   # IAM Role for Lambda
   LambdaExecutionRole:
     Type: AWS::IAM::Role
