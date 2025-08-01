@@ -162,7 +162,7 @@ Resources:
                   - s3:PutObject
                   - s3:GetObject
                   - s3:DeleteObject
-                Resource:   !Sub '${LayerBucket.Arn}/*'
+                Resource:   '*'
 
   # Custom resource to trigger layer creation
   CreateLayerResource:
@@ -249,7 +249,7 @@ Resources:
                   - s3:PutBucketNotification
                   - s3:GetBucketNotification
                 Resource: !GetAtt DocumentBucket.Arn
-        - PolicyName: OpenSearchAccess
+        - PolicyName: LambdaOpenSearchAccess
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -259,7 +259,7 @@ Resources:
                   - es:ESHttpPut
                   - es:ESHttpGet
                   - es:ESHttpDelete
-                Resource: !GetAtt OpenSearchDomain.Arn
+                Resource: '*'
         - PolicyName: SageMakerAccess
           PolicyDocument:
             Version: '2012-10-17'
@@ -268,17 +268,7 @@ Resources:
                 Action:
                   - sagemaker:InvokeEndpoint
                 Resource: '*'
-        - PolicyName: OpenSearchAccess
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - es:ESHttpPost
-                  - es:ESHttpPut
-                  - es:ESHttpGet
-                  - es:ESHttpHead
-                Resource: !Sub '${OpenSearchDomain.DomainArn}/*'
+
 
   # Lambda function for document processing
   DocumentProcessorFunction:
