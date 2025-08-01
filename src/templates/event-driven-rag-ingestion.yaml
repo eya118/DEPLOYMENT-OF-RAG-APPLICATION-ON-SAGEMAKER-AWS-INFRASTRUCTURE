@@ -186,7 +186,7 @@ Resources:
       CompatibleArchitectures:
         - x86_64
 
-  # OpenSearch Domain
+  # OpenSearch Domain (without Lambda role reference)
   OpenSearchDomain:
     Type: AWS::OpenSearchService::Domain
     Properties:
@@ -219,11 +219,6 @@ Resources:
             Principal: '*'
             Action: 'es:*'
             Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
-          - Effect: Allow
-            Principal:
-              AWS: !GetAtt LambdaExecutionRole.Arn
-            Action: 'es:*'
-            Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/domain-search/*'
 
   # IAM Role for Lambda
   LambdaExecutionRole:
@@ -253,6 +248,17 @@ Resources:
                   - s3:PutBucketNotification
                   - s3:GetBucketNotification
                 Resource: !GetAtt DocumentBucket.Arn
+        - PolicyName: OpenSearchAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - es:ESHttpPost
+                  - es:ESHttpPut
+                  - es:ESHttpGet
+                  - es:ESHttpDelete
+                Resource: !GetAtt OpenSearchDomain.Arn
         - PolicyName: SageMakerAccess
           PolicyDocument:
             Version: '2012-10-17'
