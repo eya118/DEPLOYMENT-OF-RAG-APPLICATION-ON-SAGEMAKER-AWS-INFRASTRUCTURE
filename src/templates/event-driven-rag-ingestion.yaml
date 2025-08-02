@@ -74,10 +74,10 @@ Resources:
                       python_dir = os.path.join(temp_dir, 'python')
                       os.makedirs(python_dir)
                       
-                      # Install PyPDF2 using pip
+                      # Install PyPDF2 and langchain using pip
                       subprocess.check_call([
                           sys.executable, '-m', 'pip', 'install', 
-                          'PyPDF2==3.0.1', '-t', python_dir
+                          'PyPDF2==3.0.1', 'langchain==0.0.350', '-t', python_dir
                       ])
                       
                       # Create zip file
@@ -177,7 +177,7 @@ Resources:
     DependsOn: CreateLayerResource
     Properties:
       LayerName: !Sub '${ProjectName}-pdf-processing-layer'
-      Description: 'Layer containing PyPDF2 for PDF text extraction'
+      Description: 'Layer containing PyPDF2 and langchain for PDF text extraction and chunking'
       Content:
         S3Bucket: !Ref LayerBucket
         S3Key: 'pdf-layer.zip'
@@ -332,18 +332,34 @@ Resources:
                   return None
           
           
-          def chunk_text(text, chunk_size=500, overlap=100):
-              """Splits text into overlapping chunks"""
-              chunks = []
-              start = 0
-              while start < len(text):
-                  end = start + chunk_size
-                  chunk = text[start:end]
-                  chunks.append(chunk)
-                  start = end - overlap
-                  if start >= len(text):
-                      break
-              return chunks
+          def chunk_text(text):
+              """Splits text using RecursiveCharacterTextSplitter with custom separators"""
+              try:
+                  from langchain.text_splitter import RecursiveCharacterTextSplitter
+                  
+                  text_splitter = RecursiveCharacterTextSplitter(
+                      chunk_size=800,
+                      chunk_overlap=100,
+                      separators=['" Alert "', '\n"Alert"', '\nAlert"']
+                  )
+                  
+                  chunks = text_splitter.split_text(text)
+                  return chunks
+              except Exception as e:
+                  print(f"Error chunking text with RecursiveCharacterTextSplitter: {str(e)}")
+                  # Fallback to simple chunking
+                  chunks = []
+                  chunk_size = 800
+                  overlap = 100
+                  start = 0
+                  while start < len(text):
+                      end = start + chunk_size
+                      chunk = text[start:end]
+                      chunks.append(chunk)
+                      start = end - overlap
+                      if start >= len(text):
+                          break
+                  return chunks
           
           
           def get_embedding(text):
