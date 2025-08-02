@@ -89,6 +89,7 @@ Resources:
       Code:
         ZipFile: |
           import json
+     
           import boto3
           import os
           import urllib3
@@ -177,14 +178,55 @@ Resources:
                   print(f"Error making signed request: {str(e)}")
                   return None
 
-          def similarity_search(query_embedding, top_k=3):
+          def check_index_contents():
+              """Check what's actually in the OpenSearch index"""
               try:
                   opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
-                  print("OpenSearch endpoint:", opensearch_endpoint)
                   index_name = 'documents'
 
-                  # Use k-NN search for better performance with vector embeddings
-                  search_query = {
+                  # Get basic index stats
+                  url = f"https://{opensearch_endpoint}/{index_name}/_stats"
+                  response = make_signed_request('GET', url)
+
+                  if response and response.status == 200:
+                      stats = json.loads(response.data.decode('utf-8'))
+                      doc_count = stats.get('_all', {}).get('total', {}).get('docs', {}).get('count', 0)
+                      print(f"Index '{index_name}' contains {doc_count} documents")
+
+                      # Get a sample of documents
+                      sample_url = f"https://{opensearch_endpoint}/{index_name}/_search"
+                      sample_query = {"size": 3, "_source": ["text", "document_id", "chunk_id"]}
+                      sample_response = make_signed_request('POST', sample_url, json.dumps(sample_query), {'Content-Type': 'application/json'})
+
+                      if sample_response and sample_response.status == 200:
+                          sample_results = json.loads(sample_response.data.decode('utf-8'))
+                          hits = sample_results.get('hits', {}).get('hits', [])
+                          print(f"Sample documents in index:")
+                          for i, hit in enumerate(hits):
+                              source = hit.get('_source', {})
+                              text_preview = source.get('text', '')[:200]
+                              print(f"  Document {i+1}: {text_preview}...")
+                          return doc_count > 0
+
+                  return False
+              except Exception as e:
+                  print(f"Error checking index contents: {str(e)}")
+                  return False
+
+          def similarity_search(query_embedding, top_k=5):
+              """Enhanced similarity search with multiple fallback strategies"""
+              try:
+                  opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
+                  index_name = 'documents'
+
+                  # First, check if we have any documents
+                  has_docs = check_index_contents()
+                  if not has_docs:
+                      print("No documents found in index!")
+                      return []
+
+                  # Strategy 1: KNN search (primary method)
+                  knn_search_query = {
                       "size": top_k,
                       "query": {
                           "knn": {
@@ -198,38 +240,88 @@ Resources:
                   }
 
                   url = f"https://{opensearch_endpoint}/{index_name}/_search"
-                  data = json.dumps(search_query)
+                  data = json.dumps(knn_search_query)
                   headers = {'Content-Type': 'application/json'}
 
-                  print(f"Search query: {json.dumps(search_query, indent=2)[:500]}...")
-
+                  print(f"Attempting KNN search...")
                   response = make_signed_request('POST', url, data, headers)
 
+                  chunks = []
                   if response and response.status == 200:
                       results = json.loads(response.data.decode('utf-8'))
-                      print(f"Search returned {len(results.get('hits', {}).get('hits', []))} results")
+                      hits = results.get('hits', {}).get('hits', [])
+                      print(f"KNN search returned {len(hits)} results")
 
-                      # Extract text chunks from results
-                      chunks = []
-                      for hit in results.get('hits', {}).get('hits', []):
+                      for hit in hits:
                           source = hit.get('_source', {})
                           text = source.get('text', '')
-                          if text:
+                          if text.strip():
                               chunks.append(text)
+                              print(f"Found chunk: {text[:100]}...")
 
-                      return chunks
-                  else:
-                      status = response.status if response else 'No response'
-                      error_body = response.data.decode('utf-8') if response and response.data else 'No error details'
-                      print(f"Search error: HTTP {status}")
-                      print(f"Error details: {error_body}")
-                      return []
+                  # Strategy 2: If KNN fails, try match_all to get any documents
+                  if not chunks:
+                      print("KNN search returned no results, trying match_all fallback...")
+                      fallback_query = {
+                          "size": top_k,
+                          "query": {
+                              "match_all": {}
+                          },
+                          "_source": ["text", "document_id", "chunk_id"]
+                      }
+
+                      fallback_data = json.dumps(fallback_query)
+                      fallback_response = make_signed_request('POST', url, fallback_data, headers)
+
+                      if fallback_response and fallback_response.status == 200:
+                          fallback_results = json.loads(fallback_response.data.decode('utf-8'))
+                          fallback_hits = fallback_results.get('hits', {}).get('hits', [])
+                          print(f"Fallback search returned {len(fallback_hits)} results")
+
+                          for hit in fallback_hits:
+                              source = hit.get('_source', {})
+                              text = source.get('text', '')
+                              if text.strip():
+                                  chunks.append(text)
+                                  print(f"Found fallback chunk: {text[:100]}...")
+
+                  return chunks
 
               except Exception as e:
                   print(f"Error in similarity search: {str(e)}")
                   import traceback
                   print(f"Full traceback: {traceback.format_exc()}")
                   return []
+
+          def create_search_query(anomaly_data):
+              """Create more targeted search queries based on anomaly type"""
+              anomaly_type = anomaly_data.get('type', {}).get('type', '')
+              device_label = anomaly_data.get('device', {}).get('label', '')
+
+              # Map anomaly types to French terms that might be in your documents
+              anomaly_mapping = {
+                  'CurrentDayVsLastDay': ['consommation quotidienne', 'consommation journalière', 'Daily Consumption', 'Monday vs Sunday'],
+                  'SubscribedPowerExceeded': ['puissance souscrite', 'Subscribed Power Exceeded', 'dépassement puissance'],
+                  'PowerFactorThreshold': ['facteur de puissance', 'Power Factor', 'Cos Phi'],
+                  'DeviceInactive': ['dispositif inactif', 'Device inactive', 'inactive'],
+                  'WeeklyConsumption': ['consommation hebdomadaire', 'Weekly Consumption'],
+                  'THDVThreshold': ['distorsion harmonique', 'Total Harmonic Distortion', 'THDV']
+              }
+
+              # Get relevant terms for this anomaly type
+              search_terms = anomaly_mapping.get(anomaly_type, [anomaly_type])
+
+              # Create multiple search queries to try
+              queries = [
+                  f"Alert {' '.join(search_terms)}",
+                  f"anomalie {' '.join(search_terms)}",
+                  f"{device_label} {' '.join(search_terms)}",
+                  ' '.join(search_terms),
+                  'Alert',  # Fallback to any alert
+                  'alerte'  # French fallback
+              ]
+
+              return queries
 
           def generate_response(anomaly_data, context_chunks):
               """Generate French email response for energy management anomaly detection"""
@@ -240,45 +332,45 @@ Resources:
                   meaningful_context = [chunk for chunk in context_chunks if chunk.strip() and chunk != "Aucun contexte documentaire spécifique trouvé."]
 
                   if not meaningful_context:
-                      return "Je ne dispose pas de suffisamment d'informations dans ma base documentaire pour générer un e-mail d'alerte approprié pour ce type d'anomalie. Veuillez vous assurer que les modèles d'e-mails et les informations relatives aux anomalies sont correctement indexés dans le système RAG."
+                      return "I do not have sufficient information in my document database to generate an appropriate alert email for this type of anomaly. Please ensure that email templates and anomaly-related information are properly indexed in the RAG system."
 
                   context = "\n\n".join(meaningful_context)
 
-                  # Enhanced French context for energy management client communication
-                  system_context = """Vous êtes un expert en gestion énergétique et en communication client. Votre tâche est de rédiger un e-mail professionnel en français pour informer un client d'une anomalie détectée sur son site.
+                  # Enhanced English context for energy management client communication
+                  system_context = """You are an expert in energy management and client communication. Your task is to write a professional email in French to inform a client about an anomaly detected on their site.
 
-          RÈGLES STRICTES:
-          - Utilisez UNIQUEMENT les informations contextuelles issues des documents (RAG) fournis ci-dessous.
-          - Si les documents RAG ne contiennent pas suffisamment d'informations pour un type d'anomalie spécifique, répondez: "Informations insuffisantes dans la base documentaire pour ce type d'anomalie."
-          - NE PAS inventer ou créer du contenu qui n'est pas présent dans le contexte documentaire.
-          - Style : formel, rassurant, sobre.
-          - Respecter strictement la structure et la ponctuation des modèles fournis dans les documents.
-          - Utiliser "," comme séparateur décimal (ex. : 4 276,85 kWh).
-          - Les champs entre accolades doivent être remplacés par les valeurs issues des données JSON ou du contexte documentaire (RAG).
+          STRICT RULES:
+          - Use ONLY the contextual information from the documents (RAG) provided below.
+          - If the RAG documents do not contain sufficient information for a specific anomaly type, respond: "Insufficient information in the document database for this type of anomaly."
+          - DO NOT invent or create content that is not present in the documentary context.
+          - Style: formal, reassuring, sober.
+          - Strictly respect the structure and punctuation of the templates provided in the documents.
+          - Use "," as decimal separator (e.g.: 4,276.85 kWh).
+          - Fields in braces must be replaced by values from the JSON data or documentary context (RAG).
 
-          ### Modèle d'e-mail (DOIT être basé sur les documents PDF RAG)
-          Objet : {TITRE_ALERTE} – {SITE_NAME}
+          ### Email template (MUST be based on RAG PDF documents)
+          Subject: {ALERT_TITLE} – {SITE_NAME}
           {RETRIEVED_CONTEXT}
 
-          ### Données disponibles
+          ### Available data
           {ANOMALY_CONTEXT}"""
 
                   prompt = f"""{system_context}
 
-          ### Contexte documentaire (RAG) - UTILISEZ UNIQUEMENT CES INFORMATIONS:
+          ### Documentary context (RAG) - USE ONLY THIS INFORMATION:
           {context}
 
-          ### Données d'anomalie JSON:
+          ### Anomaly JSON data:
           {json.dumps(anomaly_data, indent=2)}
 
-          ### Instructions STRICTES:
-          Générez un e-mail professionnel en français en utilisant EXCLUSIVEMENT les informations du contexte documentaire ci-dessus. Si le contexte ne contient pas de modèle d'e-mail pour ce type d'anomalie ({anomaly_data.get('type', {}).get('type', '')}), répondez que vous n'avez pas suffisamment d'informations. NE PAS créer de contenu non présent dans les documents RAG."""
+          ### STRICT Instructions:
+          Generate a professional email in French using EXCLUSIVELY the information from the documentary context above. If the context does not contain an email template for this type of anomaly ({anomaly_data.get('type', {}).get('type', '')}), respond that you do not have sufficient information. DO NOT create content not present in the RAG documents."""
 
                   payload = {
                       "inputs": prompt,
                       "parameters": {
                           "max_new_tokens": 800,
-                          "temperature": 0.1,  # Very low temperature to prevent hallucination
+                          "temperature": 0.1,
                           "top_p": 0.8,
                           "do_sample": True
                       }
@@ -311,30 +403,126 @@ Resources:
                   if generated_text and prompt in generated_text:
                       generated_text = generated_text.replace(prompt, "").strip()
 
-                  return generated_text or "Je ne dispose pas de suffisamment d'informations pour générer une réponse appropriée."
+                  return generated_text or "I do not have sufficient information to generate an appropriate response."
 
               except Exception as e:
                   print(f"Error generating response: {str(e)}")
                   import traceback
                   print(f"Full traceback: {traceback.format_exc()}")
-                  return "Erreur lors de la génération de la réponse."
+                  return "Error during response generation."
 
           def lambda_handler(event, context):
               try:
-                  # Check if this is an anomaly detection request (new functionality)
-                  if 'anomaly_data' in event:
-                      anomaly_data = event['anomaly_data']
+                  print(f"Received event: {json.dumps(event, indent=2)}")
+
+                  # Handle API Gateway requests (body is a JSON string)
+                  if 'body' in event and event['body']:
+                      try:
+                          # Parse the JSON body from API Gateway
+                          body = json.loads(event['body'])
+                          print(f"Parsed body: {json.dumps(body, indent=2)}")
+                          # Use the parsed body as the actual event data
+                          event_data = body
+                      except json.JSONDecodeError as e:
+                          print(f"Error parsing JSON body: {str(e)}")
+                          return {
+                              'statusCode': 400,
+                              'body': json.dumps({
+                                  'error': 'Invalid JSON in request body',
+                                  'details': str(e)
+                              })
+                          }
+                  else:
+                      # Direct Lambda invocation (no API Gateway)
+                      event_data = event
+
+                  # Check if this is an anomaly detection request FIRST
+                  if 'anomaly_data' in event_data:
+                      anomaly_data = event_data['anomaly_data']
                       print(f"Processing anomaly data: {json.dumps(anomaly_data, indent=2)}")
 
-                      # Create search query based on anomaly type
-                      anomaly_type = anomaly_data.get('type', {}).get('type', '')
-                      device_label = anomaly_data.get('device', {}).get('label', '')
-                      search_query = f"anomalie {anomaly_type} {device_label} alerte énergie"
+                      # Create multiple search queries to try
+                      search_queries = create_search_query(anomaly_data)
+                      print(f"Generated search queries: {search_queries}")
 
-                      # Get query embedding
-                      query_embedding = get_embedding(search_query)
+                      all_context_chunks = []
+
+                      # Try each search query until we find relevant content
+                      for i, search_query in enumerate(search_queries):
+                          print(f"Trying search query {i+1}/{len(search_queries)}: '{search_query}'")
+
+                          # Get query embedding
+                          query_embedding = get_embedding(search_query)
+                          if not query_embedding:
+                              print(f"Failed to get embedding for query: {search_query}")
+                              continue
+
+                          print(f"Query embedding dimensions: {len(query_embedding)}")
+
+                          # Search for similar documents
+                          context_chunks = similarity_search(query_embedding, top_k=5)
+
+                          if context_chunks:
+                              print(f"Found {len(context_chunks)} chunks with query: '{search_query}'")
+                              all_context_chunks.extend(context_chunks)
+                              break  # Stop searching once we find relevant content
+                          else:
+                              print(f"No results for query: '{search_query}'")
+
+                      # Remove duplicates while preserving order
+                      seen = set()
+                      unique_chunks = []
+                      for chunk in all_context_chunks:
+                          if chunk not in seen:
+                              seen.add(chunk)
+                              unique_chunks.append(chunk)
+
+                      if not unique_chunks:
+                          return {
+                              'statusCode': 404,
+                              'body': json.dumps({
+                                  'error': 'Aucun document pertinent trouvé dans la base documentaire',
+                                  'message': 'Je ne dispose pas de suffisamment d\'informations dans ma base documentaire pour générer un e-mail d\'alerte approprié pour ce type d\'anomalie. Veuillez vous assurer que les modèles d\'e-mails et les informations relatives aux anomalies sont correctement indexés dans le système RAG.',
+                                  'anomaly_id': anomaly_data.get('id'),
+                                  'device': anomaly_data.get('device', {}).get('label', ''),
+                                  'anomaly_type': anomaly_data.get('type', {}).get('type', ''),
+                                  'search_queries_tried': search_queries,
+                                  'embedding_dimensions': len(query_embedding) if 'query_embedding' in locals() else 0
+                              }, ensure_ascii=False)
+                          }
+
+                      print(f"Found {len(unique_chunks)} unique relevant chunks")
+                      for i, chunk in enumerate(unique_chunks):
+                          print(f"Chunk {i+1}: {chunk[:150]}...")
+
+                      # Generate French email response
+                      email_response = generate_response(anomaly_data, unique_chunks)
+
+                      return {
+                          'statusCode': 200,
+                          'body': json.dumps({
+                              'anomaly_id': anomaly_data.get('id'),
+                              'device': anomaly_data.get('device', {}).get('label', ''),
+                              'anomaly_type': anomaly_data.get('type', {}).get('type', ''),
+                              'email_response': email_response,
+                              'context_chunks_count': len(unique_chunks),
+                              'search_queries_used': search_queries,
+                              'embedding_dimensions': len(query_embedding) if 'query_embedding' in locals() else 0
+                          }, ensure_ascii=False)
+                      }
+
+                  # Check if this is a regular RAG query (only if no anomaly_data)
+                  elif 'query' in event_data and event_data['query']:
+                      query = event_data['query']
+                      print(f"Processing regular RAG query: {query}")
+
+                      # Get query embedding with proper flattening
+                      query_embedding = get_embedding(query)
                       if not query_embedding:
-                          return {'statusCode': 500, 'body': 'Failed to get query embedding'}
+                          return {
+                              'statusCode': 500, 
+                              'body': json.dumps({'error': 'Failed to get query embedding'})
+                          }
 
                       print(f"Query embedding dimensions: {len(query_embedding)}")
 
@@ -344,123 +532,87 @@ Resources:
                           return {
                               'statusCode': 404,
                               'body': json.dumps({
-                                  'error': 'Aucun document pertinent trouvé dans la base documentaire',
-                                  'message': 'Je ne dispose pas de suffisamment d\'informations dans ma base documentaire pour générer un e-mail d\'alerte approprié pour ce type d\'anomalie. Veuillez vous assurer que les modèles d\'e-mails et les informations relatives aux anomalies sont correctement indexés dans le système RAG.',
-                                  'anomaly_id': anomaly_data.get('id'),
-                                  'device': device_label,
-                                  'anomaly_type': anomaly_type,
-                                  'embedding_dimensions': len(query_embedding)
-                              }, ensure_ascii=False)
+                                  'error': 'No relevant documents found',
+                                  'query': query,
+                                  'embedding_dims': len(query_embedding)
+                              })
                           }
 
                       print(f"Found {len(context_chunks)} relevant chunks")
                       for i, chunk in enumerate(context_chunks):
                           print(f"Chunk {i+1}: {chunk[:100]}...")
 
-                      # Generate French email response
-                      email_response = generate_response(anomaly_data, context_chunks)
-
-                      return {
-                          'statusCode': 200,
-                          'body': json.dumps({
-                              'anomaly_id': anomaly_data.get('id'),
-                              'device': device_label,
-                              'anomaly_type': anomaly_type,
-                              'email_response': email_response,
-                              'context_chunks_count': len(context_chunks),
-                              'embedding_dimensions': len(query_embedding)
-                          }, ensure_ascii=False)
-                      }
-
-                  # Original RAG query functionality
-                  query = event.get('query', '')
-                  if not query:
-                      return {'statusCode': 400, 'body': 'Query is required'}
-
-                  print(f"Processing query: {query}")
-
-                  # Get query embedding with proper flattening
-                  query_embedding = get_embedding(query)
-                  if not query_embedding:
-                      return {'statusCode': 500, 'body': 'Failed to get query embedding'}
-
-                  print(f"Query embedding dimensions: {len(query_embedding)}")
-
-                  # Search for similar documents
-                  context_chunks = similarity_search(query_embedding)
-                  if not context_chunks:
-                      return {
-                          'statusCode': 404,
-                          'body': json.dumps({
-                              'error': 'No relevant documents found',
-                              'query': query,
-                              'embedding_dims': len(query_embedding)
-                          })
-                      }
-
-                  print(f"Found {len(context_chunks)} relevant chunks")
-                  for i, chunk in enumerate(context_chunks):
-                      print(f"Chunk {i+1}: {chunk[:100]}...")
-
-                  # For regular queries, use simple context-based response
-                  context = "\n\n".join(context_chunks)
-                  prompt = f"""Context: {context}
+                      # For regular queries, use simple context-based response
+                      context = "\n\n".join(context_chunks)
+                      prompt = f"""Context: {context}
 
           Question: {query}
 
           Answer based on the context provided:"""
 
-                  payload = {
-                      "inputs": prompt,
-                      "parameters": {
-                          "max_new_tokens": 512,
-                          "temperature": 0.7,
-                          "top_p": 0.9
+                      payload = {
+                          "inputs": prompt,
+                          "parameters": {
+                              "max_new_tokens": 512,
+                              "temperature": 0.7,
+                              "top_p": 0.9
+                          }
                       }
-                  }
 
-                  response = sagemaker_runtime.invoke_endpoint(
-                      EndpointName=os.environ['LLAMA_ENDPOINT'],
-                      ContentType='application/json',
-                      Body=json.dumps(payload)
-                  )
+                      response = sagemaker_runtime.invoke_endpoint(
+                          EndpointName=os.environ['LLAMA_ENDPOINT'],
+                          ContentType='application/json',
+                          Body=json.dumps(payload)
+                      )
 
-                  result = json.loads(response['Body'].read().decode())
+                      result = json.loads(response['Body'].read().decode())
 
-                  # Handle different response formats from Llama
-                  if isinstance(result, list) and len(result) > 0:
-                      if isinstance(result[0], dict) and 'generated_text' in result[0]:
-                          response_text = result[0]['generated_text']
+                      # Handle different response formats from Llama
+                      if isinstance(result, list) and len(result) > 0:
+                          if isinstance(result[0], dict) and 'generated_text' in result[0]:
+                              response_text = result[0]['generated_text']
+                          else:
+                              response_text = str(result[0])
+                      elif isinstance(result, dict):
+                          if 'generated_text' in result:
+                              response_text = result['generated_text']
+                          elif 'outputs' in result:
+                              response_text = result['outputs']
                       else:
-                          response_text = str(result[0])
-                  elif isinstance(result, dict):
-                      if 'generated_text' in result:
-                          response_text = result['generated_text']
-                      elif 'outputs' in result:
-                          response_text = result['outputs']
-                  else:
-                      response_text = str(result)
+                          response_text = str(result)
 
-                  return {
-                      'statusCode': 200,
-                      'body': json.dumps({
-                          'query': query,
-                          'response': response_text,
-                          'context_chunks_count': len(context_chunks),
-                          'embedding_dimensions': len(query_embedding)
-                      })
-                  }
+                      return {
+                          'statusCode': 200,
+                          'body': json.dumps({
+                              'query': query,
+                              'response': response_text,
+                              'context_chunks_count': len(context_chunks),
+                              'embedding_dimensions': len(query_embedding)
+                          })
+                      }
+
+                  # If neither anomaly_data nor query is provided, return an error
+                  else:
+                      return {
+                          'statusCode': 400,
+                          'body': json.dumps({
+                              'error': 'Either "anomaly_data" or "query" is required',
+                              'message': 'Please provide either anomaly_data for anomaly processing or query for regular RAG functionality',
+                              'received_keys': list(event_data.keys())
+                          })
+                      }
 
               except Exception as e:
-                  print(f"Error in RAG query: {str(e)}")
+                  print(f"Error in lambda_handler: {str(e)}")
                   import traceback
                   print(f"Full traceback: {traceback.format_exc()}")
                   return {
                       'statusCode': 500,
                       'body': json.dumps({
                           'error': str(e),
-                          'query': event.get('query', 'Unknown'),
-                          'anomaly_id': event.get('anomaly_data', {}).get('id', 'Unknown')
+                          'query': event_data.get('query', 'Unknown') if 'event_data' in locals() else event.get('query', 'Unknown'),
+                          'anomaly_id': event_data.get('anomaly_data', {}).get('id', 'Unknown') if 'event_data' in locals() else event.get('anomaly_data', {}).get('id', 'Unknown'),
+                          'received_event': event
                       })
                   }
   # 1. API Gateway Rest API
