@@ -299,51 +299,39 @@ Resources:
           from datetime import datetime
           from botocore.auth import SigV4Auth
           from botocore.awsrequest import AWSRequest
-          import PyPDF2
-          import io
-
+          from botocore.endpoint import URLLib3Session
+          
           # Initialize AWS clients
           s3 = boto3.client('s3')
           sagemaker_runtime = boto3.client('sagemaker-runtime')
           session = boto3.Session()
           credentials = session.get_credentials()
           http = urllib3.PoolManager()
-
-
+          
+          
           def extract_text_from_s3(bucket, key):
-              """Extracts plain text from .txt or .pdf files in S3"""
+              """Extracts text from PDF or TXT files in S3"""
               try:
                   response = s3.get_object(Bucket=bucket, Key=key)
                   content = response['Body'].read()
-
+                  
                   if key.lower().endswith('.txt'):
                       return content.decode('utf-8')
                   elif key.lower().endswith('.pdf'):
-                      return extract_text_from_pdf(content)
+                      import PyPDF2
+                      import io
+                      pdf_reader = PyPDF2.PdfReader(io.BytesIO(content))
+                      text = ""
+                      for page in pdf_reader.pages:
+                          text += page.extract_text() + "\n"
+                      return text.strip()
                   else:
                       return f"Unsupported file type: {key}"
               except Exception as e:
                   print(f"Error extracting text: {str(e)}")
                   return None
-
-
-          def extract_text_from_pdf(pdf_content):
-              """Extracts text from PDF content using PyPDF2"""
-              try:
-                  pdf_file = io.BytesIO(pdf_content)
-                  pdf_reader = PyPDF2.PdfReader(pdf_file)
-
-                  text = ""
-                  for page_num in range(len(pdf_reader.pages)):
-                      page = pdf_reader.pages[page_num]
-                      text += page.extract_text() + "\n"
-
-                  return text.strip()
-              except Exception as e:
-                  print(f"Error extracting PDF text: {str(e)}")
-                  return None
-
-
+          
+          
           def chunk_text(text, chunk_size=500, overlap=100):
               """Splits text into overlapping chunks"""
               chunks = []
@@ -356,58 +344,132 @@ Resources:
                   if start >= len(text):
                       break
               return chunks
-
-
+          
+          
           def get_embedding(text):
               """Gets embedding vector from SageMaker endpoint"""
               try:
                   endpoint_name = os.environ['EMBEDDING_ENDPOINT']
                   payload = {"inputs": text}
-
+          
                   response = sagemaker_runtime.invoke_endpoint(
                       EndpointName=endpoint_name,
                       ContentType='application/json',
                       Body=json.dumps(payload)
                   )
-
+          
                   result = json.loads(response['Body'].read().decode())
-                  return result[0] if isinstance(result, list) else result
+          
+                  # Recursively flatten nested lists to get the actual embedding vector
+                  def flatten_to_numbers(obj):
+                      """Recursively flatten nested structures until we get a list of numbers"""
+                      if isinstance(obj, list):
+                          if len(obj) == 0:
+                              return obj
+                          # If first element is a number, assume this is our embedding vector
+                          if isinstance(obj[0], (int, float)):
+                              return obj
+                          # If first element is a list, try flattening the first element
+                          elif isinstance(obj[0], list):
+                              return flatten_to_numbers(obj[0])
+                          else:
+                              return None
+                      elif isinstance(obj, dict):
+                          # Try common embedding keys
+                          for key in ['embeddings', 'vectors', 'outputs', 'data']:
+                              if key in obj:
+                                  return flatten_to_numbers(obj[key])
+                          # Try first list value
+                          for value in obj.values():
+                              if isinstance(value, list):
+                                  result = flatten_to_numbers(value)
+                                  if result is not None:
+                                      return result
+                          return None
+                      else:
+                          return None
+          
+                  embedding = flatten_to_numbers(result)
+          
+                  # Validate the final embedding
+                  if embedding is None:
+                      print(f"Could not extract embedding from result: {str(result)[:200]}...")
+                      return None
+          
+                  if not isinstance(embedding, list):
+                      print(f"Embedding is not a list: {type(embedding)}")
+                      return None
+                      
+                  if len(embedding) == 0:
+                      print("Embedding is empty")
+                      return None
+          
+                  if not all(isinstance(x, (int, float)) for x in embedding):
+                      print("Embedding contains non-numeric values")
+                      return None
+          
+                  print(f"Successfully extracted embedding with {len(embedding)} dimensions")
+                  return embedding
+          
               except Exception as e:
                   print(f"Error getting embedding: {str(e)}")
+                  import traceback
+                  print(f"Full traceback: {traceback.format_exc()}")
                   return None
-
-
+          
+          
           def make_signed_request(method, url, data=None, headers=None):
               """Makes a signed request to OpenSearch using urllib3"""
               if headers is None:
                   headers = {}
-
+          
               # Create AWS request for signing
               request = AWSRequest(method=method, url=url, data=data, headers=headers)
-
+              
               # Sign the request
-              SigV4Auth(credentials, 'es', os.environ.get('AWS_REGION', 'us-west-2')).add_auth(request)
-
+              SigV4Auth(credentials, 'es', 'us-west-2').add_auth(request)
+          
               # Make the request using urllib3
               try:
-                  response = http.request(
-                      method.upper(),
-                      url,
-                      body=data,
-                      headers=dict(request.headers)
-                  )
+                  if method.upper() == 'PUT':
+                      response = http.request(
+                          'PUT',
+                          url,
+                          body=data,
+                          headers=dict(request.headers)
+                      )
+                  elif method.upper() == 'HEAD':
+                      response = http.request(
+                          'HEAD',
+                          url,
+                          headers=dict(request.headers)
+                      )
+                  elif method.upper() == 'GET':
+                      response = http.request(
+                          'GET',
+                          url,
+                          headers=dict(request.headers)
+                      )
+                  else:
+                      response = http.request(
+                          method.upper(),
+                          url,
+                          body=data,
+                          headers=dict(request.headers)
+                      )
+          
                   return response
               except Exception as e:
                   print(f"Error making signed request: {str(e)}")
                   return None
-
-
+          
+          
           def index_to_opensearch(chunk, embedding, doc_id, chunk_id):
               """Indexes a chunk and its embedding into OpenSearch with proper authentication"""
               try:
                   opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
                   index_name = 'documents'
-
+          
                   doc = {
                       'text': chunk,
                       'embedding': embedding,
@@ -415,16 +477,19 @@ Resources:
                       'chunk_id': chunk_id,
                       'timestamp': datetime.utcnow().isoformat()
                   }
-
-                  url = f"https://{opensearch_endpoint}/{index_name}/_doc/{doc_id}_{chunk_id}"
+          
+                  # Use a unique ID for each chunk to prevent overwriting
+                  unique_doc_id = f"{doc_id}_{chunk_id}"
+                  url = f"https://{opensearch_endpoint}/{index_name}/_doc/{unique_doc_id}"
+                  
                   data = json.dumps(doc)
                   headers = {'Content-Type': 'application/json'}
-
+          
                   # Make the authenticated request
                   response = make_signed_request('PUT', url, data, headers)
-
+          
                   if response and response.status in [200, 201]:
-                      print(f"Successfully indexed chunk {chunk_id}")
+                      print(f"Successfully indexed chunk {chunk_id} with ID {unique_doc_id}")
                       return True
                   else:
                       status = response.status if response else 'No response'
@@ -432,24 +497,24 @@ Resources:
                       print(f"Error indexing chunk {chunk_id}: HTTP {status}")
                       print(f"Response: {response_data}")
                       return False
-
+          
               except Exception as e:
                   print(f"Error indexing to OpenSearch: {str(e)}")
                   return False
-
-
+          
+          
           def create_index_if_not_exists():
               """Creates the documents index with proper mapping if it doesn't exist"""
               try:
                   opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
                   index_name = 'documents'
-
+                  
                   # Check if index exists
                   url = f"https://{opensearch_endpoint}/{index_name}"
                   headers = {'Content-Type': 'application/json'}
-
+          
                   response = make_signed_request('HEAD', url, headers=headers)
-
+          
                   if response and response.status == 404:
                       # Index doesn't exist, create it
                       mapping = {
@@ -457,8 +522,13 @@ Resources:
                               "properties": {
                                   "text": {"type": "text"},
                                   "embedding": {
-                                      "type": "dense_vector",
-                                      "dims": 1024
+                                      "type": "knn_vector",
+                                      "dimension": 1024,
+                                      "method": {
+                                          "engine": "faiss",
+                                          "space_type": "l2",
+                                          "name": "hnsw"
+                                      }
                                   },
                                   "document_id": {"type": "keyword"},
                                   "chunk_id": {"type": "integer"},
@@ -466,53 +536,61 @@ Resources:
                               }
                           }
                       }
-
+          
                       data = json.dumps(mapping)
+                      
                       create_response = make_signed_request('PUT', url, data, headers)
-
+          
                       if create_response and create_response.status in [200, 201]:
                           print(f"Successfully created index: {index_name}")
                       else:
-                          print(f"Error creating index")
-
+                          status = create_response.status if create_response else 'No response'
+                          response_data = create_response.data.decode('utf-8') if create_response and create_response.data else 'No data'
+                          print(f"Error creating index: HTTP {status}")
+                          print(f"Response: {response_data}")
+                  
                   elif response and response.status == 200:
                       print(f"Index {index_name} already exists")
-
+                  else:
+                      print(f"Error checking index existence: HTTP {response.status if response else 'No response'}")
+          
               except Exception as e:
                   print(f"Error checking/creating index: {str(e)}")
-
-
+          
+          
           def lambda_handler(event, context):
               """Main Lambda entrypoint"""
               try:
                   # Create index if it doesn't exist
                   create_index_if_not_exists()
-
+          
                   for record in event['Records']:
                       bucket = record['s3']['bucket']['name']
                       key = unquote_plus(record['s3']['object']['key'])
-
+          
                       print(f"Processing file: {bucket}/{key}")
                       text = extract_text_from_s3(bucket, key)
                       if not text:
                           continue
-
+          
                       chunks = chunk_text(text)
                       print(f"Created {len(chunks)} chunks")
-
+          
                       doc_id = hashlib.md5(f"{bucket}/{key}".encode()).hexdigest()
-
+          
                       for i, chunk in enumerate(chunks):
                           embedding = get_embedding(chunk)
+                          print(f"Embedding for chunk {i}: type={type(embedding)}, length={len(embedding) if hasattr(embedding, '__len__') else 'N/A'}")
+                          print(f"Sample embedding data: {embedding[:5] if hasattr(embedding, '__getitem__') else embedding}")
                           if embedding:
                               success = index_to_opensearch(chunk, embedding, doc_id, i)
                               if not success:
                                   print(f"Failed to index chunk {i}")
-
+          
                       print(f"Successfully processed {len(chunks)} chunks")
-
+          
                   return {'statusCode': 200, 'body': 'Success'}
-
+          
               except Exception as e:
                   print(f"Error processing document: {str(e)}")
                   return {'statusCode': 500, 'body': str(e)}

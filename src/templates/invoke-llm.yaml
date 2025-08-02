@@ -9,7 +9,7 @@ Parameters:
 
   EmbeddingEndpointName:
     Type: String
-    Default: 'test-bge-embedding-bge-endpoint'
+    Default: 'bge-embedding-endpoint'
     Description: 'Name of the BGE embedding endpoint'
 
   LlamaEndpointName:
@@ -94,28 +94,28 @@ Resources:
           import urllib3
           from botocore.auth import SigV4Auth
           from botocore.awsrequest import AWSRequest
-          
+
           sagemaker_runtime = boto3.client('sagemaker-runtime')
           session = boto3.Session()
           credentials = session.get_credentials()
           http = urllib3.PoolManager()
-          
+
           def get_embedding(text):
               """Gets embedding vector from SageMaker endpoint with proper flattening"""
               try:
                   endpoint_name = os.environ['EMBEDDING_ENDPOINT']
                   payload = {"inputs": text}
-          
+
                   response = sagemaker_runtime.invoke_endpoint(
                       EndpointName=endpoint_name,
                       ContentType='application/json',
                       Body=json.dumps(payload)
                   )
-          
+
                   result = json.loads(response['Body'].read().decode())
                   print("Raw embedding result structure:", type(result))
                   print("Raw embedding result length:", len(result) if hasattr(result, '__len__') else 'N/A')
-          
+
                   # Recursively flatten nested lists to get the actual embedding vector
                   def flatten_to_numbers(obj):
                       """Recursively flatten nested structures until we get a list of numbers"""
@@ -144,27 +144,27 @@ Resources:
                           return None
                       else:
                           return None
-          
+
                   embedding = flatten_to_numbers(result)
-          
+
                   if embedding and isinstance(embedding, list) and all(isinstance(x, (int, float)) for x in embedding):
                       print(f"Successfully extracted embedding with {len(embedding)} dimensions")
                       return embedding
                   else:
                       print(f"Failed to extract valid embedding. Got: {type(embedding)}")
                       return None
-          
+
               except Exception as e:
                   print(f"Error getting embedding: {str(e)}")
                   return None
-          
+
           def make_signed_request(method, url, data=None, headers=None):
               if headers is None:
                   headers = {}
-          
+
               request = AWSRequest(method=method, url=url, data=data, headers=headers)
               SigV4Auth(credentials, 'es', os.environ.get('AWS_REGION', 'us-west-2')).add_auth(request)
-          
+
               try:
                   response = http.request(
                       method.upper(),
@@ -176,13 +176,13 @@ Resources:
               except Exception as e:
                   print(f"Error making signed request: {str(e)}")
                   return None
-          
+
           def similarity_search(query_embedding, top_k=3):
               try:
                   opensearch_endpoint = os.environ['OPENSEARCH_ENDPOINT']
                   print("OpenSearch endpoint:", opensearch_endpoint)
                   index_name = 'documents'
-          
+
                   # Use k-NN search for better performance with vector embeddings
                   search_query = {
                       "size": top_k,
@@ -196,19 +196,19 @@ Resources:
                       },
                       "_source": ["text", "document_id", "chunk_id"]
                   }
-          
+
                   url = f"https://{opensearch_endpoint}/{index_name}/_search"
                   data = json.dumps(search_query)
                   headers = {'Content-Type': 'application/json'}
-          
+
                   print(f"Search query: {json.dumps(search_query, indent=2)[:500]}...")
-          
+
                   response = make_signed_request('POST', url, data, headers)
-          
+
                   if response and response.status == 200:
                       results = json.loads(response.data.decode('utf-8'))
                       print(f"Search returned {len(results.get('hits', {}).get('hits', []))} results")
-          
+
                       # Extract text chunks from results
                       chunks = []
                       for hit in results.get('hits', {}).get('hits', []):
@@ -216,7 +216,7 @@ Resources:
                           text = source.get('text', '')
                           if text:
                               chunks.append(text)
-          
+
                       return chunks
                   else:
                       status = response.status if response else 'No response'
@@ -224,29 +224,29 @@ Resources:
                       print(f"Search error: HTTP {status}")
                       print(f"Error details: {error_body}")
                       return []
-          
+
               except Exception as e:
                   print(f"Error in similarity search: {str(e)}")
                   import traceback
                   print(f"Full traceback: {traceback.format_exc()}")
                   return []
-          
+
           def generate_response(anomaly_data, context_chunks):
               """Generate French email response for energy management anomaly detection"""
               try:
                   endpoint_name = os.environ['LLAMA_ENDPOINT']
-          
+
                   # Check if we have meaningful context from RAG
                   meaningful_context = [chunk for chunk in context_chunks if chunk.strip() and chunk != "Aucun contexte documentaire spécifique trouvé."]
-          
+
                   if not meaningful_context:
                       return "Je ne dispose pas de suffisamment d'informations dans ma base documentaire pour générer un e-mail d'alerte approprié pour ce type d'anomalie. Veuillez vous assurer que les modèles d'e-mails et les informations relatives aux anomalies sont correctement indexés dans le système RAG."
-          
+
                   context = "\n\n".join(meaningful_context)
-          
+
                   # Enhanced French context for energy management client communication
                   system_context = """Vous êtes un expert en gestion énergétique et en communication client. Votre tâche est de rédiger un e-mail professionnel en français pour informer un client d'une anomalie détectée sur son site.
-          
+
           RÈGLES STRICTES:
           - Utilisez UNIQUEMENT les informations contextuelles issues des documents (RAG) fournis ci-dessous.
           - Si les documents RAG ne contiennent pas suffisamment d'informations pour un type d'anomalie spécifique, répondez: "Informations insuffisantes dans la base documentaire pour ce type d'anomalie."
@@ -255,25 +255,25 @@ Resources:
           - Respecter strictement la structure et la ponctuation des modèles fournis dans les documents.
           - Utiliser "," comme séparateur décimal (ex. : 4 276,85 kWh).
           - Les champs entre accolades doivent être remplacés par les valeurs issues des données JSON ou du contexte documentaire (RAG).
-          
+
           ### Modèle d'e-mail (DOIT être basé sur les documents PDF RAG)
           Objet : {TITRE_ALERTE} – {SITE_NAME}
           {RETRIEVED_CONTEXT}
-          
+
           ### Données disponibles
           {ANOMALY_CONTEXT}"""
-          
+
                   prompt = f"""{system_context}
-          
+
           ### Contexte documentaire (RAG) - UTILISEZ UNIQUEMENT CES INFORMATIONS:
           {context}
-          
+
           ### Données d'anomalie JSON:
           {json.dumps(anomaly_data, indent=2)}
-          
+
           ### Instructions STRICTES:
           Générez un e-mail professionnel en français en utilisant EXCLUSIVEMENT les informations du contexte documentaire ci-dessus. Si le contexte ne contient pas de modèle d'e-mail pour ce type d'anomalie ({anomaly_data.get('type', {}).get('type', '')}), répondez que vous n'avez pas suffisamment d'informations. NE PAS créer de contenu non présent dans les documents RAG."""
-          
+
                   payload = {
                       "inputs": prompt,
                       "parameters": {
@@ -283,15 +283,15 @@ Resources:
                           "do_sample": True
                       }
                   }
-          
+
                   response = sagemaker_runtime.invoke_endpoint(
                       EndpointName=endpoint_name,
                       ContentType='application/json',
                       Body=json.dumps(payload)
                   )
-          
+
                   result = json.loads(response['Body'].read().decode())
-          
+
                   # Handle different response formats from Llama
                   generated_text = None
                   if isinstance(result, list) and len(result) > 0:
@@ -306,38 +306,38 @@ Resources:
                           generated_text = result['outputs']
                   else:
                       generated_text = str(result)
-          
+
                   # Clean up the response to remove the prompt if it's included
                   if generated_text and prompt in generated_text:
                       generated_text = generated_text.replace(prompt, "").strip()
-          
+
                   return generated_text or "Je ne dispose pas de suffisamment d'informations pour générer une réponse appropriée."
-          
+
               except Exception as e:
                   print(f"Error generating response: {str(e)}")
                   import traceback
                   print(f"Full traceback: {traceback.format_exc()}")
                   return "Erreur lors de la génération de la réponse."
-          
+
           def lambda_handler(event, context):
               try:
                   # Check if this is an anomaly detection request (new functionality)
                   if 'anomaly_data' in event:
                       anomaly_data = event['anomaly_data']
                       print(f"Processing anomaly data: {json.dumps(anomaly_data, indent=2)}")
-          
+
                       # Create search query based on anomaly type
                       anomaly_type = anomaly_data.get('type', {}).get('type', '')
                       device_label = anomaly_data.get('device', {}).get('label', '')
                       search_query = f"anomalie {anomaly_type} {device_label} alerte énergie"
-          
+
                       # Get query embedding
                       query_embedding = get_embedding(search_query)
                       if not query_embedding:
                           return {'statusCode': 500, 'body': 'Failed to get query embedding'}
-          
+
                       print(f"Query embedding dimensions: {len(query_embedding)}")
-          
+
                       # Search for similar documents
                       context_chunks = similarity_search(query_embedding)
                       if not context_chunks:
@@ -352,14 +352,14 @@ Resources:
                                   'embedding_dimensions': len(query_embedding)
                               }, ensure_ascii=False)
                           }
-          
+
                       print(f"Found {len(context_chunks)} relevant chunks")
                       for i, chunk in enumerate(context_chunks):
                           print(f"Chunk {i+1}: {chunk[:100]}...")
-          
+
                       # Generate French email response
                       email_response = generate_response(anomaly_data, context_chunks)
-          
+
                       return {
                           'statusCode': 200,
                           'body': json.dumps({
@@ -371,21 +371,21 @@ Resources:
                               'embedding_dimensions': len(query_embedding)
                           }, ensure_ascii=False)
                       }
-          
+
                   # Original RAG query functionality
                   query = event.get('query', '')
                   if not query:
                       return {'statusCode': 400, 'body': 'Query is required'}
-          
+
                   print(f"Processing query: {query}")
-          
+
                   # Get query embedding with proper flattening
                   query_embedding = get_embedding(query)
                   if not query_embedding:
                       return {'statusCode': 500, 'body': 'Failed to get query embedding'}
-          
+
                   print(f"Query embedding dimensions: {len(query_embedding)}")
-          
+
                   # Search for similar documents
                   context_chunks = similarity_search(query_embedding)
                   if not context_chunks:
@@ -397,19 +397,19 @@ Resources:
                               'embedding_dims': len(query_embedding)
                           })
                       }
-          
+
                   print(f"Found {len(context_chunks)} relevant chunks")
                   for i, chunk in enumerate(context_chunks):
                       print(f"Chunk {i+1}: {chunk[:100]}...")
-          
+
                   # For regular queries, use simple context-based response
                   context = "\n\n".join(context_chunks)
                   prompt = f"""Context: {context}
-          
+
           Question: {query}
-          
+
           Answer based on the context provided:"""
-          
+
                   payload = {
                       "inputs": prompt,
                       "parameters": {
@@ -418,15 +418,15 @@ Resources:
                           "top_p": 0.9
                       }
                   }
-          
+
                   response = sagemaker_runtime.invoke_endpoint(
                       EndpointName=os.environ['LLAMA_ENDPOINT'],
                       ContentType='application/json',
                       Body=json.dumps(payload)
                   )
-          
+
                   result = json.loads(response['Body'].read().decode())
-          
+
                   # Handle different response formats from Llama
                   if isinstance(result, list) and len(result) > 0:
                       if isinstance(result[0], dict) and 'generated_text' in result[0]:
@@ -440,7 +440,7 @@ Resources:
                           response_text = result['outputs']
                   else:
                       response_text = str(result)
-          
+
                   return {
                       'statusCode': 200,
                       'body': json.dumps({
@@ -450,7 +450,7 @@ Resources:
                           'embedding_dimensions': len(query_embedding)
                       })
                   }
-          
+
               except Exception as e:
                   print(f"Error in RAG query: {str(e)}")
                   import traceback
@@ -463,7 +463,6 @@ Resources:
                           'anomaly_id': event.get('anomaly_data', {}).get('id', 'Unknown')
                       })
                   }
-
   # 1. API Gateway Rest API
   RAGQueryApi:
     Type: AWS::ApiGateway::RestApi
