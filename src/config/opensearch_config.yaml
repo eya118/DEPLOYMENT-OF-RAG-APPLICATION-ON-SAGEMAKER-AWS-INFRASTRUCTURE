@@ -1,0 +1,57 @@
+GET _search
+{
+  "query": {
+    "match_all": {}
+  }
+}
+
+
+
+GET documents/_search
+{
+  "query": {
+    "match_all": {}
+  }
+}
+
+
+POST /documents/_delete_by_query
+{
+  "query": {
+    "match_all": {}
+  }
+}
+
+
+
+# 1.  add that in opensearch domain access policy  and use  : >curl https://ipinfo.io/ip
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": [
+          "arn:aws:iam::539279406888:user/eya",
+          "arn:aws:iam::539279406888:role/rag-ingestion-sagemaker-stack-LambdaExecutionRole-nwzKozN0y8YO"
+        ]
+      },
+      "Action": "es:*",
+      "Resource": "arn:aws:es:us-west-2:539279406888:domain/domain-search/*"
+    },
+    {
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": [
+        "es:ESHttpGet",
+        "es:ESHttpPost"
+      ],
+      "Resource": "arn:aws:es:us-west-2:539279406888:domain/domain-search/*",
+      "Condition": {
+        "IpAddress": {
+          "aws:SourceIp": "197.2.168.84/32"
+        }
+      }
+    }
+  ]
+}
