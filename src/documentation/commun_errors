@@ -1,0 +1,2 @@
+ when calling the CreateEndpointConfig operation: Cannot create already existing endpoint configuration "arn:aws:sagemaker:us-west-2:539279406888:endpoint-config/sagemaker-jumpstart-llama-endpoint-config".
+ sagemaker-rag-ingestion-project-documents-539279406888 already exixst
